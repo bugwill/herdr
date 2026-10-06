@@ -54,6 +54,8 @@ pub(super) struct ClientState {
     #[cfg(unix)]
     pub(super) direct_graphics_response: Arc<Mutex<direct_graphics::ResponseMatcher>>,
     #[cfg(unix)]
+    pub(super) terminal_transfer: super::terminal_transfer::ClientTransferState,
+    #[cfg(unix)]
     pub(super) retired_direct_graphics: HashMap<endpoint::ClientEndpointId, RetiredDirectGraphics>,
     #[cfg(unix)]
     pub(super) disabled_native_graphics: HashMap<endpoint::ClientEndpointId, u64>,
@@ -116,6 +118,8 @@ impl ClientState {
             pixel_geometry_exact: false,
             #[cfg(unix)]
             direct_graphics_response: Default::default(),
+            #[cfg(unix)]
+            terminal_transfer: Default::default(),
             #[cfg(unix)]
             retired_direct_graphics: HashMap::new(),
             #[cfg(unix)]

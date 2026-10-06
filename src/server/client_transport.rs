@@ -124,6 +124,8 @@ pub(crate) struct ClientWriter {
     pub(crate) control: ClientControlWriter,
     /// Droppable render messages. Capacity is one so slow clients cannot build lag.
     pub(crate) render: ClientRenderWriter,
+    /// Whether the endpoint hello advertised support for terminal.transfer.
+    pub(crate) terminal_transfer: bool,
 }
 
 impl ClientWriter {
@@ -138,6 +140,7 @@ impl ClientWriter {
         Self {
             control: ClientControlWriter::queue(queue.clone()),
             render: ClientRenderWriter::queue(queue),
+            terminal_transfer: false,
         }
     }
 
@@ -173,11 +176,13 @@ impl ClientWriter {
         let writer = Self {
             control: control_writer,
             render: render_writer,
+            terminal_transfer: false,
         };
         std::thread::spawn(move || {
             while let Some(item) = drain.recv() {
                 let sent = match item {
                     ClientWriteItem::Control(data) => control.send(data).is_ok(),
+                    ClientWriteItem::Transfer(data) => control.send(data).is_ok(),
                     ClientWriteItem::Render(data) => render.send(data).is_ok(),
                 };
                 if !sent {
@@ -239,6 +244,10 @@ impl ClientControlWriter {
     pub(crate) fn send(&self, data: Vec<u8>) -> Result<(), SendError<Vec<u8>>> {
         self.queue.send_control(data)
     }
+
+    pub(crate) fn try_send_transfer(&self, data: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        self.queue.try_send_transfer(data)
+    }
 }
 
 impl ClientRenderWriter {
@@ -273,6 +282,8 @@ struct ClientWriterQueue {
 #[derive(Debug, Default)]
 struct ClientWriterQueueState {
     control: VecDeque<Vec<u8>>,
+    transfer: VecDeque<Vec<u8>>,
+    transfer_bytes: usize,
     ordered: VecDeque<Vec<u8>>,
     render: Option<Vec<u8>>,
     senders: usize,
@@ -282,8 +293,11 @@ struct ClientWriterQueueState {
 #[derive(Debug, PartialEq, Eq)]
 enum ClientWriteItem {
     Control(Vec<u8>),
+    Transfer(Vec<u8>),
     Render(Vec<u8>),
 }
+
+const MAX_TRANSFER_QUEUE_BYTES: usize = 8 * 1024 * 1024;
 
 impl ClientWriterQueue {
     fn new() -> Arc<Self> {
@@ -330,6 +344,20 @@ impl ClientWriterQueue {
         Ok(())
     }
 
+    fn try_send_transfer(&self, data: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        let mut state = self.lock_state();
+        if !state.writer_alive {
+            return Err(TrySendError::Disconnected(data));
+        }
+        if data.len() > MAX_TRANSFER_QUEUE_BYTES.saturating_sub(state.transfer_bytes) {
+            return Err(TrySendError::Full(data));
+        }
+        state.transfer_bytes = state.transfer_bytes.saturating_add(data.len());
+        state.transfer.push_back(data);
+        self.ready.notify_one();
+        Ok(())
+    }
+
     fn discard_pending_render(&self) {
         let mut state = self.lock_state();
         state.render = None;
@@ -359,6 +387,10 @@ impl ClientWriterQueue {
             if let Some(data) = state.control.pop_front() {
                 return Some(ClientWriteItem::Control(data));
             }
+            if let Some(data) = state.transfer.pop_front() {
+                state.transfer_bytes = state.transfer_bytes.saturating_sub(data.len());
+                return Some(ClientWriteItem::Transfer(data));
+            }
             if let Some(data) = state.ordered.pop_front() {
                 self.ready.notify_one();
                 return Some(ClientWriteItem::Render(data));
@@ -379,6 +411,8 @@ impl ClientWriterQueue {
     fn close_writer(&self) {
         let mut state = self.lock_state();
         state.writer_alive = false;
+        state.transfer.clear();
+        state.transfer_bytes = 0;
         state.render = None;
         state.ordered.clear();
         self.ready.notify_all();
@@ -787,6 +821,7 @@ pub(crate) fn handle_client_handshake(
                     hello.surface_reuse,
                     hello.surface_delta,
                     hello.surface_scroll,
+                    hello.terminal_transfer,
                 )),
             )
         }
@@ -859,6 +894,7 @@ pub(crate) fn handle_client_handshake(
     let writer = ClientWriter {
         control: ClientControlWriter::queue(writer_queue.clone()),
         render: ClientRenderWriter::queue(writer_queue.clone()),
+        terminal_transfer: shell_options.as_ref().is_some_and(|options| options.8),
     };
 
     // Spawn a writer thread that forwards messages from the channels to the stream.
@@ -884,6 +920,7 @@ pub(crate) fn handle_client_handshake(
         surface_reuse,
         surface_delta,
         surface_scroll,
+        _terminal_transfer,
     )) = shell_options
     {
         ServerEvent::ClientShellConnected {
@@ -957,6 +994,7 @@ fn client_writer_loop(
     while let Some(item) = writer_queue.recv() {
         let written = match item {
             ClientWriteItem::Control(data) => write_framed_bytes(&mut stream, &data),
+            ClientWriteItem::Transfer(data) => write_framed_bytes(&mut stream, &data),
             ClientWriteItem::Render(data) => {
                 let _ =
                     server_event_tx.blocking_send(ServerEvent::ClientWriterDrained { client_id });
@@ -1477,6 +1515,7 @@ mod tests {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            terminal_transfer: false,
             snapshot_codecs: vec![crate::protocol::endpoint::SNAPSHOT_CODEC_V1.into()],
             surface_codecs: vec![crate::protocol::endpoint::SURFACE_CODEC_V1.into()],
             input_codecs: vec![crate::protocol::endpoint::INPUT_CODEC_V1.into()],
@@ -1525,6 +1564,7 @@ mod tests {
             ClientWriter {
                 control: ClientControlWriter::queue(queue.clone()),
                 render: ClientRenderWriter::queue(queue.clone()),
+                terminal_transfer: false,
             },
             queue,
         )
@@ -2022,6 +2062,65 @@ mod tests {
     }
 
     #[test]
+    fn terminal_transfer_handshake_is_independent_from_surface_scroll() {
+        for (transfer, scroll) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut client_stream, server_stream, _path) =
+                local_stream_pair("terminal-transfer-handshake");
+            let (server_event_tx, mut server_event_rx) = mpsc::channel(4);
+            let should_quit = Arc::new(AtomicBool::new(false));
+            let handshake_quit = should_quit.clone();
+            let handle = std::thread::spawn(move || {
+                handle_client_handshake(server_stream, 43, &server_event_tx, &handshake_quit)
+            });
+            let ClientMessage::EndpointControl { kind, data } = endpoint_hello(80, 29) else {
+                panic!("expected endpoint hello");
+            };
+            let mut hello: serde_json::Value = serde_json::from_str(&data).unwrap();
+            // Omit the transfer field for older clients, rather than only sending false.
+            if transfer {
+                hello["terminal_transfer"] = serde_json::json!(true);
+            } else {
+                hello.as_object_mut().unwrap().remove("terminal_transfer");
+            }
+            hello["surface_scroll"] = serde_json::json!(scroll);
+            protocol::write_message(
+                &mut client_stream,
+                &ClientMessage::EndpointControl {
+                    kind,
+                    data: hello.to_string(),
+                },
+            )
+            .expect("write hello");
+            let welcome: ServerMessage =
+                protocol::read_message(&mut client_stream, MAX_FRAME_SIZE).expect("read welcome");
+            let welcome = endpoint_welcome(welcome);
+            assert!(welcome.error.is_none());
+            assert!(welcome
+                .methods
+                .iter()
+                .any(|method| method == "terminal.transfer"));
+            match recv_server_event(&mut server_event_rx, "shell connected") {
+                ServerEvent::ClientShellConnected {
+                    surface_scroll,
+                    writer,
+                    ..
+                } => {
+                    assert_eq!(surface_scroll, scroll);
+                    assert_eq!(writer.terminal_transfer, transfer);
+                    drop(writer);
+                }
+                other => panic!("expected ClientShellConnected, got {other:?}"),
+            }
+            drop(client_stream);
+            should_quit.store(true, Ordering::Release);
+            handle
+                .join()
+                .expect("handshake thread join")
+                .expect("handshake result");
+        }
+    }
+
+    #[test]
     fn dedicated_client_shell_handshake_rejects_empty_surface() {
         let (mut client_stream, server_stream, _path) =
             local_stream_pair("client-shell-empty-surface");
@@ -2431,5 +2530,31 @@ mod tests {
              connection close within the 5-second deadline",
             HANDSHAKE_TIMEOUT
         );
+    }
+
+    #[test]
+    fn terminal_transfer_queue_is_bounded_and_cancellation_has_priority() {
+        let queue = ClientWriterQueue::new();
+        queue
+            .try_send_transfer(vec![0; MAX_TRANSFER_QUEUE_BYTES])
+            .unwrap();
+        assert!(matches!(
+            queue.try_send_transfer(vec![1]),
+            Err(TrySendError::Full(_))
+        ));
+        queue.send_control(b"cancel".to_vec()).unwrap();
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Control(b"cancel".to_vec()))
+        );
+        assert!(matches!(queue.recv(), Some(ClientWriteItem::Transfer(_))));
+        assert_eq!(queue.lock_state().transfer_bytes, 0);
+        queue.try_send_transfer(vec![1]).unwrap();
+        queue.close_writer();
+        assert!(matches!(
+            queue.try_send_transfer(vec![1]),
+            Err(TrySendError::Disconnected(_))
+        ));
+        assert_eq!(queue.lock_state().transfer_bytes, 0);
     }
 }
