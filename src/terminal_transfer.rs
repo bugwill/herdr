@@ -325,6 +325,18 @@ pub fn encode_failure(id: &str, message: &str) -> Vec<u8> {
     format!("\x1b]5113;ac=status;id={id};st={status}\x1b\\").into_bytes()
 }
 
+/// Ends a transfer that Herdr aborts on the program's behalf.
+///
+/// Kitty's `kitten transfer` ignores session-level error statuses once data is
+/// flowing and only quits on `CANCELED`. The error status comes first so it is
+/// still reported before the transfer starts; both share one write so the
+/// cancellation is never left behind for the shell after the program exits.
+pub fn encode_abort(id: &str, message: &str) -> Vec<u8> {
+    let mut bytes = encode_failure(id, message);
+    bytes.extend(encode_failure(id, "CANCELED"));
+    bytes
+}
+
 fn is_prefix(value: &[u8], expected: &[u8]) -> bool {
     value.len() <= expected.len() && expected.starts_with(value)
 }
@@ -862,6 +874,17 @@ mod regression_tests {
         assert!(!session_error(
             b"\x1b]5113;ac=status;id=s;fid=one;st=RVBFUk0=\x07"
         ));
+    }
+
+    #[test]
+    fn terminal_transfer_abort_reports_error_then_cancels() {
+        let abort = encode_abort("s", "EIO:queue full");
+        let failure = encode_failure("s", "EIO:queue full");
+        assert!(abort.starts_with(&failure));
+        let cancel = &abort[failure.len()..];
+        assert_eq!(cancel, encode_failure("s", "CANCELED"));
+        assert!(session_error(cancel));
+        assert!(terminal_response(cancel, "s"));
     }
 
     #[test]

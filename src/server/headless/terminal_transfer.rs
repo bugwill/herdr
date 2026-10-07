@@ -1,6 +1,6 @@
 use super::*;
 use crate::terminal_transfer::{
-    encode_cancel, encode_failure, parse_action_and_id, session_error, terminal_response,
+    encode_abort, encode_cancel, parse_action_and_id, session_error, terminal_response,
     TransferControl, TransferOperation, MAX_TRANSFER_COMMAND_BYTES, MAX_TRANSFER_SESSIONS,
     OSC_TRANSFER_CONTROL_KIND, TRANSFER_DRAIN_TIMEOUT, TRANSFER_IDLE_TIMEOUT,
 };
@@ -14,6 +14,9 @@ pub(super) struct TransferRoute {
     touched: Instant,
     finishing: bool,
     retired: bool,
+    /// An abort the PTY input queue could not take yet. The program only quits on
+    /// `CANCELED`, so delivery is retried while the retired route is retained.
+    undelivered_abort: Option<Vec<u8>>,
 }
 
 impl HeadlessServer {
@@ -88,6 +91,7 @@ impl HeadlessServer {
                     touched: now,
                     finishing: false,
                     retired: false,
+                    undelivered_abort: None,
                 },
             );
         }
@@ -138,21 +142,31 @@ impl HeadlessServer {
         }
     }
 
+    /// Returns the abort when the PTY input queue cannot take it yet.
     fn send_transfer_failure(
         &self,
         terminal_id: &crate::terminal::TerminalId,
         id: &str,
         message: &str,
-    ) {
-        let Some(runtime) = self.app.terminal_runtimes.get(terminal_id) else {
-            return;
-        };
-        if runtime
-            .try_send_bytes(Bytes::from(encode_failure(id, message)))
-            .is_err()
-        {
-            // Do not log TrySendError<Bytes>: it includes the transfer payload.
-            warn!(%terminal_id, "terminal transfer failure could not reach the PTY");
+    ) -> Option<Vec<u8>> {
+        let abort = encode_abort(id, message);
+        self.deliver_transfer_abort(terminal_id, abort)
+    }
+
+    fn deliver_transfer_abort(
+        &self,
+        terminal_id: &crate::terminal::TerminalId,
+        abort: Vec<u8>,
+    ) -> Option<Vec<u8>> {
+        let runtime = self.app.terminal_runtimes.get(terminal_id)?;
+        match runtime.try_send_bytes(Bytes::from(abort)) {
+            Ok(()) => None,
+            Err(tokio::sync::mpsc::error::TrySendError::Full(abort)) => Some(abort.to_vec()),
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                // Do not log TrySendError<Bytes>: it includes the transfer payload.
+                warn!(%terminal_id, "terminal transfer failure could not reach the PTY");
+                None
+            }
         }
     }
 
@@ -178,7 +192,10 @@ impl HeadlessServer {
                 .get(&terminal_id)
                 .is_some_and(|runtime| source.matches(&runtime.transfer_source()))
             {
-                self.send_transfer_failure(&terminal_id, id, message);
+                let undelivered = self.send_transfer_failure(&terminal_id, id, message);
+                if let Some(route) = self.transfer_routes.get_mut(id) {
+                    route.undelivered_abort = undelivered;
+                }
             }
         }
         let _ = self.send_transfer_control(client_id, &terminal_id, &encode_cancel(id), true);
@@ -315,6 +332,22 @@ impl HeadlessServer {
                 &id,
                 (!finished).then_some("ETIMEDOUT:terminal transfer expired"),
             );
+        }
+        let undelivered: Vec<_> = self
+            .transfer_routes
+            .iter_mut()
+            .filter_map(|(id, route)| {
+                route
+                    .undelivered_abort
+                    .take()
+                    .map(|abort| (id.clone(), route.terminal_id.clone(), abort))
+            })
+            .collect();
+        for (id, terminal_id, abort) in undelivered {
+            let undelivered = self.deliver_transfer_abort(&terminal_id, abort);
+            if let Some(route) = self.transfer_routes.get_mut(&id) {
+                route.undelivered_abort = undelivered;
+            }
         }
         self.transfer_routes.retain(|_, route| {
             !route.retired || now.saturating_duration_since(route.touched) < TRANSFER_DRAIN_TIMEOUT

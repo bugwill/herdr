@@ -30,6 +30,14 @@ mod windows_vti;
 // Stdin reader thread
 // ---------------------------------------------------------------------------
 
+/// Shared state the stdin reader uses to route host replies away from pane input.
+#[cfg(unix)]
+pub(super) struct HostReplyRouting {
+    pub(super) direct_response: Arc<std::sync::Mutex<super::direct_graphics::ResponseMatcher>>,
+    pub(super) direct_response_active: Arc<AtomicBool>,
+    pub(super) transfer_window: super::terminal_transfer::TransferWindow,
+}
+
 /// Reads raw bytes from stdin and sends them to the main event loop.
 ///
 /// This runs on a dedicated thread because stdin reading is blocking.
@@ -45,8 +53,7 @@ pub fn stdin_reader_loop(
     host_sgr_pixels_active: Arc<AtomicBool>,
     host_escape_disambiguation_active: bool,
     initial_host_input: Vec<u8>,
-    #[cfg(unix)] direct_response: Arc<std::sync::Mutex<super::direct_graphics::ResponseMatcher>>,
-    #[cfg(unix)] direct_response_active: Arc<AtomicBool>,
+    #[cfg(unix)] host_replies: HostReplyRouting,
 ) {
     #[cfg(windows)]
     {
@@ -71,8 +78,7 @@ pub fn stdin_reader_loop(
         host_sgr_pixels_active,
         host_escape_disambiguation_active,
         initial_host_input,
-        direct_response,
-        direct_response_active,
+        host_replies,
     );
 }
 
@@ -87,9 +93,13 @@ fn unix_stdin_reader_loop(
     host_sgr_pixels_active: Arc<AtomicBool>,
     host_escape_disambiguation_active: bool,
     initial_host_input: Vec<u8>,
-    direct_response: Arc<std::sync::Mutex<super::direct_graphics::ResponseMatcher>>,
-    direct_response_active: Arc<AtomicBool>,
+    host_replies: HostReplyRouting,
 ) {
+    let HostReplyRouting {
+        direct_response,
+        direct_response_active,
+        transfer_window,
+    } = host_replies;
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut scratch = [0u8; 4096];
@@ -197,6 +207,8 @@ fn unix_stdin_reader_loop(
                 for extracted in transfer_input.push(&scratch[..n]) {
                     let input = match extracted {
                         crate::terminal_transfer::ExtractedInput::Transfer(packet) => {
+                            // Blocks while the transfer window is full, throttling the host.
+                            transfer_window.acquire(packet.raw.len());
                             if event_tx
                                 .blocking_send(ClientLoopEvent::TerminalTransferResponse(
                                     packet.raw,
@@ -258,6 +270,7 @@ fn unix_stdin_reader_loop(
                     for extracted in transfer_input.flush_timeout() {
                         let input = match extracted {
                             crate::terminal_transfer::ExtractedInput::Transfer(packet) => {
+                                transfer_window.acquire(packet.raw.len());
                                 if event_tx
                                     .blocking_send(ClientLoopEvent::TerminalTransferResponse(
                                         packet.raw,

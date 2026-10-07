@@ -8094,6 +8094,15 @@ async fn terminal_transfer_server_reports_unavailable_collision_and_backpressure
         .handle_terminal_transfer_request(1, test.reply(response))
         .unwrap();
     assert!(test.input.try_recv().is_err());
+    // The abort did not fit in the full PTY queue; it is retried once there is room,
+    // because the program only quits on the CANCELED that follows the error.
+    test.server.maintain_terminal_transfers(Instant::now());
+    assert_eq!(
+        test.input.try_recv().unwrap().as_ref(),
+        crate::terminal_transfer::encode_abort("s", "EIO:terminal transfer input queue is full")
+    );
+    test.server.maintain_terminal_transfers(Instant::now());
+    assert!(test.input.try_recv().is_err(), "abort is delivered once");
     test.server.maintain_terminal_transfers(
         Instant::now() + crate::terminal_transfer::TRANSFER_DRAIN_TIMEOUT + Duration::from_secs(1),
     );

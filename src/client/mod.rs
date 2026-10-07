@@ -540,6 +540,12 @@ async fn run_client_loop(
         .lock()
         .map(|matcher| matcher.active_handle())
         .unwrap_or_default();
+    #[cfg(unix)]
+    let stdin_host_replies = input::HostReplyRouting {
+        direct_response: stdin_direct_response,
+        direct_response_active: stdin_direct_response_active,
+        transfer_window: state.terminal_transfer.window(),
+    };
     std::thread::spawn(move || {
         input::stdin_reader_loop(
             stdin_tx,
@@ -552,9 +558,7 @@ async fn run_client_loop(
             stdin_escape_disambiguation_active,
             stdin_initial_host_input,
             #[cfg(unix)]
-            stdin_direct_response,
-            #[cfg(unix)]
-            stdin_direct_response_active,
+            stdin_host_replies,
         );
     });
 

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -12,6 +13,75 @@ use crate::terminal_transfer::{
 
 const MAX_PENDING_REPLIES: usize = 2048;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Host replies (upload data) that may await server acknowledgement at once.
+/// Kept well below the server's PTY input queue so acknowledged data always fits.
+const MAX_IN_FLIGHT_REPLIES: usize = 128;
+const MAX_IN_FLIGHT_BYTES: usize = 2 * 1024 * 1024;
+/// Bounds how long ordinary input can sit behind a stalled transfer.
+const WINDOW_WAIT_LIMIT: Duration = Duration::from_secs(35);
+
+#[derive(Debug, Default)]
+struct InFlight {
+    replies: usize,
+    bytes: usize,
+}
+
+/// Flow control for host transfer replies.
+///
+/// Kitty sends upload data without waiting for the program, so the stdin reader
+/// acquires space before forwarding each reply and the event loop releases it
+/// once the server acknowledges (or the reply is dropped). While the window is
+/// full the reader stops reading stdin, and the host terminal is throttled by
+/// tty flow control instead of overflowing the endpoint queue.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TransferWindow(Arc<(Mutex<InFlight>, Condvar)>);
+
+impl TransferWindow {
+    pub(super) fn acquire(&self, len: usize) {
+        self.acquire_within(len, WINDOW_WAIT_LIMIT);
+    }
+
+    /// Returns false when the wait limit elapsed; the reply is admitted anyway so
+    /// the reader never stalls indefinitely, and congestion then aborts the transfer.
+    fn acquire_within(&self, len: usize, limit: Duration) -> bool {
+        let (lock, ready) = &*self.0;
+        let deadline = Instant::now() + limit;
+        let mut in_flight = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut admitted = true;
+        // An empty window always admits one reply, however large.
+        while in_flight.replies > 0
+            && (in_flight.replies >= MAX_IN_FLIGHT_REPLIES
+                || in_flight.bytes.saturating_add(len) > MAX_IN_FLIGHT_BYTES)
+        {
+            let now = Instant::now();
+            if now >= deadline {
+                admitted = false;
+                break;
+            }
+            in_flight = ready
+                .wait_timeout(in_flight, deadline - now)
+                .map(|(guard, _)| guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner().0);
+        }
+        in_flight.replies += 1;
+        in_flight.bytes = in_flight.bytes.saturating_add(len);
+        admitted
+    }
+
+    fn release(&self, len: usize) {
+        let (lock, ready) = &*self.0;
+        let mut in_flight = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        in_flight.replies = in_flight.replies.saturating_sub(1);
+        in_flight.bytes = in_flight.bytes.saturating_sub(len);
+        ready.notify_all();
+    }
+
+    #[cfg(test)]
+    fn in_flight(&self) -> (usize, usize) {
+        let in_flight = self.0 .0.lock().unwrap();
+        (in_flight.replies, in_flight.bytes)
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Owner {
@@ -49,6 +119,8 @@ struct PendingReply {
     session_id: String,
     sent: Instant,
     response: Vec<u8>,
+    /// Window space acquired by the stdin reader for this reply.
+    window_bytes: usize,
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +129,7 @@ pub(super) struct ClientTransferState {
     pending: HashMap<String, PendingReply>,
     next_request_id: u64,
     cleanup_on_drop: bool,
+    window: TransferWindow,
 }
 
 impl ClientTransferState {
@@ -66,7 +139,29 @@ impl ClientTransferState {
             pending: HashMap::new(),
             next_request_id: 0,
             cleanup_on_drop: true,
+            window: TransferWindow::default(),
         }
+    }
+
+    pub(super) fn window(&self) -> TransferWindow {
+        self.window.clone()
+    }
+
+    fn remove_pending(&mut self, request_id: &str) {
+        if let Some(pending) = self.pending.remove(request_id) {
+            self.window.release(pending.window_bytes);
+        }
+    }
+
+    fn retain_pending(&mut self, mut keep: impl FnMut(&PendingReply) -> bool) {
+        let window = &self.window;
+        self.pending.retain(|_, pending| {
+            let kept = keep(pending);
+            if !kept {
+                window.release(pending.window_bytes);
+            }
+            kept
+        });
     }
 
     fn request(
@@ -123,7 +218,7 @@ impl ClientTransferState {
         route.retired = true;
         route.touched = Instant::now();
         let owner = route.owner.clone();
-        self.pending.retain(|_, pending| pending.session_id != id);
+        self.retain_pending(|pending| pending.session_id != id);
         if let Some(message) = error {
             self.notify_cancel(&owner, id, message, endpoints);
         }
@@ -213,31 +308,49 @@ impl ClientTransferState {
         output.flush()
     }
 
+    /// Forwards one host reply. The stdin reader acquired `command.len()` bytes of
+    /// window space for it; that space is released here unless the reply is retained
+    /// awaiting acknowledgement.
     pub(super) fn handle_input(
         &mut self,
         command: &[u8],
         endpoints: &mut EndpointRegistry,
         output: &mut impl Write,
     ) -> io::Result<()> {
+        let retained = self.forward_input(command, endpoints, output);
+        if !matches!(retained, Ok(true)) {
+            self.window.release(command.len());
+        }
+        retained.map(|_| ())
+    }
+
+    /// Returns whether the reply is retained as pending.
+    fn forward_input(
+        &mut self,
+        command: &[u8],
+        endpoints: &mut EndpointRegistry,
+        output: &mut impl Write,
+    ) -> io::Result<bool> {
         let Some((_, id)) = parse_action_and_id(command) else {
-            return Ok(());
+            return Ok(false);
         };
         if !terminal_response(command, &id) {
-            return Ok(());
+            return Ok(false);
         }
         let Some(route) = self.routes.get(&id).filter(|route| !route.retired) else {
-            return Ok(());
+            return Ok(false);
         };
         let owner = route.owner.clone();
         if !endpoints.accepts(&owner.endpoint_id, owner.generation)
             || self.pending.len() >= MAX_PENDING_REPLIES
         {
-            return self.retire(
+            self.retire(
                 &id,
                 Some("transfer response connection is unavailable or congested"),
                 endpoints,
                 output,
-            );
+            )?;
+            return Ok(false);
         }
         let (request_id, request) = self.request(
             &owner,
@@ -248,7 +361,10 @@ impl ClientTransferState {
             },
         );
         if endpoints.send_to(&owner.endpoint_id, &request) == EndpointSendOutcome::NotSent {
-            return self.retire(&id, None, endpoints, output);
+            // A failed send revokes the endpoint connection, so there is no lane left
+            // to notify the server; it aborts the program when it sees the disconnect.
+            self.retire(&id, None, endpoints, output)?;
+            return Ok(false);
         }
         self.pending.insert(
             request_id,
@@ -257,13 +373,14 @@ impl ClientTransferState {
                 session_id: id.clone(),
                 sent: Instant::now(),
                 response: Vec::new(),
+                window_bytes: command.len(),
             },
         );
         if let Some(route) = self.routes.get_mut(&id) {
             route.touched = Instant::now();
             route.retired |= session_error(command);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn has_response(&self, request_id: &str) -> bool {
@@ -303,13 +420,13 @@ impl ClientTransferState {
                         && value.get("error").is_none()
                 })
             {
-                self.pending.remove(request_id);
+                self.remove_pending(request_id);
                 return Ok(());
             }
         }
         let id = pending.session_id.clone();
         tracing::warn!("terminal transfer reply was rejected by its endpoint");
-        self.pending.remove(request_id);
+        self.remove_pending(request_id);
         self.retire(
             &id,
             Some("transfer response rejected by server"),
@@ -367,9 +484,15 @@ impl ClientTransferState {
         self.routes.retain(|_, route| {
             !route.retired || now.saturating_duration_since(route.touched) < TRANSFER_DRAIN_TIMEOUT
         });
+        let routes = &self.routes;
+        let window = &self.window;
         self.pending.retain(|_, pending| {
-            self.routes.contains_key(&pending.session_id)
-                && now.saturating_duration_since(pending.sent) < REPLY_TIMEOUT
+            let kept = routes.contains_key(&pending.session_id)
+                && now.saturating_duration_since(pending.sent) < REPLY_TIMEOUT;
+            if !kept {
+                window.release(pending.window_bytes);
+            }
+            kept
         });
         Ok(())
     }
@@ -523,6 +646,90 @@ mod tests {
         }
         assert!(state.pending.is_empty());
         assert!(state.routes["s"].retired);
+    }
+
+    #[test]
+    fn terminal_transfer_window_blocks_reader_until_replies_are_acknowledged() {
+        let window = TransferWindow::default();
+        for _ in 0..MAX_IN_FLIGHT_REPLIES {
+            assert!(window.acquire_within(1, Duration::ZERO));
+        }
+        assert!(
+            !window.acquire_within(1, Duration::from_millis(10)),
+            "a full window must hold the reader back"
+        );
+        window.release(1);
+        window.release(1);
+        assert!(window.acquire_within(1, Duration::ZERO));
+
+        let window = TransferWindow::default();
+        assert!(
+            window.acquire_within(MAX_IN_FLIGHT_BYTES * 2, Duration::ZERO),
+            "an empty window admits one oversized reply"
+        );
+        let waiter = {
+            let window = window.clone();
+            std::thread::spawn(move || window.acquire_within(1, Duration::from_secs(10)))
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        window.release(MAX_IN_FLIGHT_BYTES * 2);
+        assert!(waiter.join().unwrap(), "release wakes the blocked reader");
+        assert_eq!(window.in_flight(), (1, 1));
+    }
+
+    #[test]
+    fn terminal_transfer_window_space_returns_on_ack_drop_and_retirement() {
+        let transport = Capture::default();
+        let mut registry =
+            EndpointRegistry::new(transport.clone(), 1, EndpointNegotiation::default());
+        let mut state = ClientTransferState::default();
+        let mut out = Vec::new();
+        start(&mut state, &mut registry, &mut out);
+        let data = b"\x1b]5113;ac=data;id=s;fid=0;d=YWJj\x07";
+        let input = |state: &mut ClientTransferState,
+                     registry: &mut EndpointRegistry,
+                     out: &mut Vec<u8>,
+                     command: &[u8]| {
+            state.window.acquire_within(command.len(), Duration::ZERO);
+            state.handle_input(command, registry, out).unwrap();
+        };
+
+        input(&mut state, &mut registry, &mut out, data);
+        assert_eq!(state.window.in_flight(), (1, data.len()));
+        let id = state.pending.keys().next().unwrap().clone();
+        let ok = serde_json::json!({"id":id,"result":{}}).to_string();
+        state
+            .handle_response(
+                (&ClientEndpointId::Local, 1, "boot"),
+                &id,
+                true,
+                ok.as_bytes(),
+                &mut registry,
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(state.window.in_flight(), (0, 0), "acknowledged");
+
+        input(
+            &mut state,
+            &mut registry,
+            &mut out,
+            b"\x1b]5113;ac=data;id=other\x07",
+        );
+        assert_eq!(state.window.in_flight(), (0, 0), "unrouted reply dropped");
+
+        input(&mut state, &mut registry, &mut out, data);
+        input(&mut state, &mut registry, &mut out, data);
+        assert_eq!(state.window.in_flight().0, 2);
+        state
+            .maintain(
+                Instant::now() + REPLY_TIMEOUT + Duration::from_secs(1),
+                &mut registry,
+                &mut out,
+            )
+            .unwrap();
+        assert!(out.ends_with(&encode_cancel("s")));
+        assert_eq!(state.window.in_flight(), (0, 0), "retired");
     }
 
     #[test]

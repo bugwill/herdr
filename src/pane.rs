@@ -2195,7 +2195,7 @@ fn publish_terminal_transfers(
                 continue;
             };
             if let Some((_, id)) = crate::terminal_transfer::parse_action_and_id(&command) {
-                responses.push(Bytes::from(crate::terminal_transfer::encode_failure(
+                responses.push(Bytes::from(crate::terminal_transfer::encode_abort(
                     &id,
                     "EIO:terminal transfer event queue is full",
                 )));
@@ -6588,11 +6588,13 @@ mod tests {
             &mut responses,
         );
         assert_eq!(responses.len(), 1);
-        assert!(crate::terminal_transfer::terminal_response(
-            &responses[0],
-            "busy"
-        ));
-        assert!(crate::terminal_transfer::session_error(&responses[0]));
+        assert_eq!(
+            responses[0].as_ref(),
+            crate::terminal_transfer::encode_abort(
+                "busy",
+                "EIO:terminal transfer event queue is full"
+            )
+        );
         assert!(matches!(
             rx.try_recv().unwrap(),
             AppEvent::TerminalBell { .. }
