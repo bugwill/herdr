@@ -185,6 +185,8 @@ pub enum AppEvent {
         pane_id: PaneId,
         source: crate::terminal_transfer::TransferSource,
         command: Vec<u8>,
+        /// Held until the command leaves the server; see `TransferOutflow`.
+        credit: crate::terminal_transfer::TransferCredit,
     },
     /// A pane child reported its shell current directory through terminal
     /// metadata such as OSC 7.

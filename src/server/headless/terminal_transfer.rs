@@ -25,6 +25,7 @@ impl HeadlessServer {
         pane_id: crate::layout::PaneId,
         source: crate::terminal_transfer::TransferSource,
         command: &[u8],
+        credit: crate::terminal_transfer::TransferCredit,
     ) {
         let terminal_id = self
             .app
@@ -105,19 +106,21 @@ impl HeadlessServer {
         route.finishing |= matches!(action.as_str(), "finish" | "cancel");
         let client_id = route.client_id;
         if self
-            .send_transfer_control(client_id, &terminal_id, command, false)
+            .send_transfer_control(client_id, &terminal_id, command, Some(credit))
             .is_err()
         {
             self.retire_terminal_transfer(&id, Some("EIO:outer terminal transfer queue is full"));
         }
     }
 
+    /// Queues a pane command on the bounded data lane with its `credit`; without
+    /// one the command is a retirement and takes the priority lane.
     fn send_transfer_control(
         &self,
         client_id: u64,
         terminal_id: &crate::terminal::TerminalId,
         command: &[u8],
-        retire: bool,
+        credit: Option<crate::terminal_transfer::TransferCredit>,
     ) -> Result<(), ()> {
         let writer = self
             .clients
@@ -126,19 +129,21 @@ impl HeadlessServer {
             .ok_or(())?;
         let mut control =
             TransferControl::new(&self.client_shell_boot_id, terminal_id.to_string(), command);
-        control.retire = retire;
+        control.retire = credit.is_none();
         let data = serde_json::to_string(&control).map_err(|_| ())?;
         let framed = Self::frame_server_message(&ServerMessage::EndpointControl {
             kind: OSC_TRANSFER_CONTROL_KIND.to_owned(),
             data,
         })
         .map_err(|_| ())?;
-        if retire {
+        match credit {
             // Cancellation must remain deliverable after the bounded data lane fills.
             // The client tombstones the route before any queued data is processed.
-            writer.control.send(framed).map_err(|_| ())
-        } else {
-            writer.control.try_send_transfer(framed).map_err(|_| ())
+            None => writer.control.send(framed).map_err(|_| ()),
+            Some(credit) => writer
+                .control
+                .try_send_transfer(framed, Some(credit))
+                .map_err(|_| ()),
         }
     }
 
@@ -198,7 +203,7 @@ impl HeadlessServer {
                 }
             }
         }
-        let _ = self.send_transfer_control(client_id, &terminal_id, &encode_cancel(id), true);
+        let _ = self.send_transfer_control(client_id, &terminal_id, &encode_cancel(id), None);
     }
 
     pub(super) fn handle_terminal_transfer_request(

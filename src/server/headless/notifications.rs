@@ -342,8 +342,9 @@ impl HeadlessServer {
                 pane_id,
                 source,
                 command,
+                credit,
             } => {
-                self.forward_terminal_transfer(*pane_id, source.clone(), command);
+                self.forward_terminal_transfer(*pane_id, source.clone(), command, credit.clone());
                 false
             }
             AppEvent::StateChanged { pane_id, agent, .. } => {

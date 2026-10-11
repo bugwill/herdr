@@ -245,8 +245,14 @@ impl ClientControlWriter {
         self.queue.send_control(data)
     }
 
-    pub(crate) fn try_send_transfer(&self, data: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
-        self.queue.try_send_transfer(data)
+    /// `credit` is the pane's flow-control window space for this command; it is
+    /// returned once the writer takes the command off the queue or discards it.
+    pub(crate) fn try_send_transfer(
+        &self,
+        data: Vec<u8>,
+        credit: Option<crate::terminal_transfer::TransferCredit>,
+    ) -> Result<(), TrySendError<Vec<u8>>> {
+        self.queue.try_send_transfer(data, credit)
     }
 }
 
@@ -282,7 +288,7 @@ struct ClientWriterQueue {
 #[derive(Debug, Default)]
 struct ClientWriterQueueState {
     control: VecDeque<Vec<u8>>,
-    transfer: VecDeque<Vec<u8>>,
+    transfer: VecDeque<(Vec<u8>, Option<crate::terminal_transfer::TransferCredit>)>,
     transfer_bytes: usize,
     ordered: VecDeque<Vec<u8>>,
     render: Option<Vec<u8>>,
@@ -344,7 +350,11 @@ impl ClientWriterQueue {
         Ok(())
     }
 
-    fn try_send_transfer(&self, data: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+    fn try_send_transfer(
+        &self,
+        data: Vec<u8>,
+        credit: Option<crate::terminal_transfer::TransferCredit>,
+    ) -> Result<(), TrySendError<Vec<u8>>> {
         let mut state = self.lock_state();
         if !state.writer_alive {
             return Err(TrySendError::Disconnected(data));
@@ -353,7 +363,7 @@ impl ClientWriterQueue {
             return Err(TrySendError::Full(data));
         }
         state.transfer_bytes = state.transfer_bytes.saturating_add(data.len());
-        state.transfer.push_back(data);
+        state.transfer.push_back((data, credit));
         self.ready.notify_one();
         Ok(())
     }
@@ -387,7 +397,7 @@ impl ClientWriterQueue {
             if let Some(data) = state.control.pop_front() {
                 return Some(ClientWriteItem::Control(data));
             }
-            if let Some(data) = state.transfer.pop_front() {
+            if let Some((data, _credit)) = state.transfer.pop_front() {
                 state.transfer_bytes = state.transfer_bytes.saturating_sub(data.len());
                 return Some(ClientWriteItem::Transfer(data));
             }
@@ -2536,10 +2546,10 @@ mod tests {
     fn terminal_transfer_queue_is_bounded_and_cancellation_has_priority() {
         let queue = ClientWriterQueue::new();
         queue
-            .try_send_transfer(vec![0; MAX_TRANSFER_QUEUE_BYTES])
+            .try_send_transfer(vec![0; MAX_TRANSFER_QUEUE_BYTES], None)
             .unwrap();
         assert!(matches!(
-            queue.try_send_transfer(vec![1]),
+            queue.try_send_transfer(vec![1], None),
             Err(TrySendError::Full(_))
         ));
         queue.send_control(b"cancel".to_vec()).unwrap();
@@ -2549,12 +2559,47 @@ mod tests {
         );
         assert!(matches!(queue.recv(), Some(ClientWriteItem::Transfer(_))));
         assert_eq!(queue.lock_state().transfer_bytes, 0);
-        queue.try_send_transfer(vec![1]).unwrap();
+        queue.try_send_transfer(vec![1], None).unwrap();
         queue.close_writer();
         assert!(matches!(
-            queue.try_send_transfer(vec![1]),
+            queue.try_send_transfer(vec![1], None),
             Err(TrySendError::Disconnected(_))
         ));
         assert_eq!(queue.lock_state().transfer_bytes, 0);
+    }
+
+    #[test]
+    fn terminal_transfer_queue_returns_credit_when_a_command_leaves_it() {
+        let outflow = Arc::new(crate::terminal_transfer::TransferOutflow::default());
+        let admit = |count: usize| -> Vec<_> { (0..count).map(|_| outflow.admit(1)).collect() };
+        let queue = ClientWriterQueue::new();
+
+        // Enough to congest the pane; draining the queue is what clears it.
+        for credit in admit(1024) {
+            queue.try_send_transfer(vec![1], Some(credit)).unwrap();
+        }
+        assert!(outflow.congested());
+        while queue.lock_state().transfer_bytes > 0 {
+            assert!(matches!(queue.recv(), Some(ClientWriteItem::Transfer(_))));
+        }
+        assert!(!outflow.congested(), "written commands return their credit");
+
+        for credit in admit(1024) {
+            queue.try_send_transfer(vec![1], Some(credit)).unwrap();
+        }
+        assert!(outflow.congested());
+        queue.close_writer();
+        assert!(
+            !outflow.congested(),
+            "discarded commands return their credit"
+        );
+
+        for credit in admit(1024) {
+            assert!(queue.try_send_transfer(vec![1], Some(credit)).is_err());
+        }
+        assert!(
+            !outflow.congested(),
+            "rejected commands return their credit"
+        );
     }
 }

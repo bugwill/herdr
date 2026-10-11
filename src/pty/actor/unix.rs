@@ -16,6 +16,7 @@ use crate::pty::fd;
 // timeout is only a fallback for missed wakes; PTY and wake readiness drive
 // normal responsiveness.
 const ACTOR_IDLE_POLL_MS: i32 = 1000;
+const READ_PAUSE_LIMIT: Duration = Duration::from_secs(30);
 const ACTOR_COMMAND_BUFFER: usize = 1024;
 const HANDOFF_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -67,6 +68,9 @@ pub(crate) struct PtyIoActorConfig {
     pub pane_id: u32,
     pub master_fd: OwnedFd,
     pub initially_quiesced: bool,
+    /// While congested the actor stops reading the PTY, leaving output in the
+    /// kernel so the program is throttled by tty flow control.
+    pub read_gate: Option<Arc<crate::terminal_transfer::TransferOutflow>>,
     pub on_read: ReadCallback,
     pub on_reader_exit: Option<ReaderExitCallback>,
 }
@@ -393,6 +397,12 @@ impl PtyIoActor {
         }));
         let controls = Arc::new(Mutex::new(SharedPtyControls::default()));
         let response_order = Arc::new(Mutex::new(()));
+        if let Some(read_gate) = &config.read_gate {
+            let wake = wake_pipe.writer.clone();
+            read_gate.set_waker(move || {
+                let _ = wake.wake();
+            });
+        }
         let handle = PtyIoActorHandle {
             data_tx,
             control_tx,
@@ -419,6 +429,8 @@ impl PtyIoActor {
             wake_read_fd: wake_pipe.read_fd,
             controls,
             response_order,
+            read_gate: config.read_gate,
+            read_paused_since: None,
             on_read: config.on_read,
             on_reader_exit: config.on_reader_exit,
             poll_observer,
@@ -453,6 +465,8 @@ struct PtyIoActorRunner {
     wake_read_fd: OwnedFd,
     controls: Arc<Mutex<SharedPtyControls>>,
     response_order: Arc<Mutex<()>>,
+    read_gate: Option<Arc<crate::terminal_transfer::TransferOutflow>>,
+    read_paused_since: Option<Instant>,
     on_read: ReadCallback,
     on_reader_exit: Option<ReaderExitCallback>,
     poll_observer: Option<std_mpsc::Sender<()>>,
@@ -531,10 +545,11 @@ impl PtyIoActorRunner {
                 let _ = poll_observer.send(());
             }
 
+            let reading = self.state == ActorState::Running && !self.read_paused();
             match fd::poll_pty_and_wake(
                 self.file.as_raw_fd(),
                 self.wake_read_fd.as_raw_fd(),
-                self.state == ActorState::Running,
+                reading,
                 !self.pending_writes.is_empty(),
                 self.poll_timeout_ms(),
             ) {
@@ -546,10 +561,7 @@ impl PtyIoActorRunner {
                         }
                         continue;
                     }
-                    if self.state == ActorState::Running
-                        && readiness.pty_read_ready
-                        && !self.read_once()
-                    {
+                    if reading && readiness.pty_read_ready && !self.read_once() {
                         break;
                     }
                     if readiness.pty_write_ready && !self.pending_writes.is_empty() {
@@ -813,6 +825,24 @@ impl PtyIoActorRunner {
         self.enqueue_terminal_responses(terminal_responses);
     }
 
+    /// Whether PTY output should stay in the kernel for now. A pause is bounded
+    /// so a stalled client cannot freeze the pane; reading then resumes and the
+    /// overflowing transfer is aborted as before.
+    fn read_paused(&mut self) -> bool {
+        if !self
+            .read_gate
+            .as_ref()
+            .is_some_and(|read_gate| read_gate.congested())
+        {
+            self.read_paused_since = None;
+            return false;
+        }
+        self.read_paused_since
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            < READ_PAUSE_LIMIT
+    }
+
     fn read_once(&mut self) -> bool {
         let mut buf = [0u8; 8192];
         match self.file.read(&mut buf) {
@@ -1070,6 +1100,7 @@ mod tests {
             pane_id: 1,
             master_fd: owned,
             initially_quiesced,
+            read_gate: None,
             on_read: Box::new(move |bytes| {
                 read_tx
                     .send(Bytes::copy_from_slice(bytes))
@@ -1109,11 +1140,73 @@ mod tests {
             wake_read_fd: wake_pipe.read_fd,
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
+            read_gate: None,
+            read_paused_since: None,
             on_read: Box::new(|_| PtyReadResult::empty()),
             on_reader_exit: None,
             poll_observer: None,
         };
         (runner, peer)
+    }
+
+    #[test]
+    fn actor_leaves_pty_output_unread_while_the_read_gate_is_congested() {
+        let (actor_socket, mut peer) = UnixStream::pair().expect("socket pair");
+        actor_socket
+            .set_nonblocking(true)
+            .expect("actor socket nonblocking");
+        let owned = unsafe { OwnedFd::from_raw_fd(actor_socket.into_raw_fd()) };
+        let read_gate = Arc::new(crate::terminal_transfer::TransferOutflow::default());
+        let credits: Vec<_> = std::iter::repeat_with(|| read_gate.admit(1))
+            .take(1024)
+            .collect();
+        assert!(read_gate.congested());
+        let (read_tx, read_rx) = std_mpsc::channel();
+        let handle = PtyIoActor::spawn(PtyIoActorConfig {
+            pane_id: 1,
+            master_fd: owned,
+            initially_quiesced: false,
+            read_gate: Some(Arc::clone(&read_gate)),
+            on_read: Box::new(move |bytes| {
+                let _ = read_tx.send(Bytes::copy_from_slice(bytes));
+                PtyReadResult::empty()
+            }),
+            on_reader_exit: None,
+        })
+        .expect("actor spawn");
+
+        peer.write_all(b"held").expect("peer write");
+        assert!(
+            read_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "a congested gate must leave output in the kernel"
+        );
+        let released = Instant::now();
+        drop(credits);
+        assert_eq!(
+            read_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("reading resumes once the gate drains")
+                .as_ref(),
+            b"held"
+        );
+        assert!(
+            released.elapsed() < Duration::from_millis(ACTOR_IDLE_POLL_MS as u64 / 2),
+            "the drained gate wakes the actor instead of waiting for the idle poll"
+        );
+        handle.shutdown();
+    }
+
+    #[test]
+    fn actor_resumes_reading_when_a_read_pause_outlasts_its_limit() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        let read_gate = Arc::new(crate::terminal_transfer::TransferOutflow::default());
+        let _credits: Vec<_> = std::iter::repeat_with(|| read_gate.admit(1))
+            .take(1024)
+            .collect();
+        runner.read_gate = Some(read_gate);
+        assert!(runner.read_paused());
+        runner.read_paused_since = Instant::now().checked_sub(READ_PAUSE_LIMIT);
+        assert!(!runner.read_paused());
     }
 
     #[test]
@@ -1323,6 +1416,7 @@ mod tests {
             pane_id: 1,
             master_fd: owned,
             initially_quiesced: false,
+            read_gate: None,
             on_read: Box::new(|_| PtyReadResult::empty()),
             on_reader_exit: Some(Box::new({
                 let handle_slot = Arc::clone(&handle_slot);
@@ -1415,6 +1509,7 @@ mod tests {
             pane_id: 1,
             master_fd: owned,
             initially_quiesced: false,
+            read_gate: None,
             on_read: Box::new(move |bytes| {
                 read_tx
                     .send(Bytes::copy_from_slice(bytes))
@@ -1680,6 +1775,8 @@ mod tests {
             wake_read_fd: wake_pipe.read_fd,
             controls: Arc::clone(&controls),
             response_order: Arc::clone(&response_order),
+            read_gate: None,
+            read_paused_since: None,
             on_read: Box::new(move |_| PtyReadResult {
                 terminal_responses: vec![if query_light.load(Ordering::Acquire) {
                     Bytes::from_static(b"query-light")
@@ -1813,6 +1910,8 @@ mod tests {
             wake_read_fd: fd::create_wake_pipe().expect("wake pipe").read_fd,
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
+            read_gate: None,
+            read_paused_since: None,
             on_read: Box::new(|_| PtyReadResult::empty()),
             on_reader_exit: None,
             poll_observer: None,

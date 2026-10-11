@@ -7976,7 +7976,12 @@ async fn terminal_transfer_server_routes_popup_runtime() {
         .transfer_source();
     let start = b"\x1b]5113;ac=send;id=popup\x07";
 
-    server.forward_terminal_transfer(popup_pane, source, start);
+    server.forward_terminal_transfer(
+        popup_pane,
+        source,
+        start,
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
 
     let ServerMessage::EndpointControl { kind, data } =
         read_server_message(control.recv_timeout(Duration::from_secs(1)).unwrap())
@@ -7993,8 +7998,12 @@ async fn terminal_transfer_server_routes_popup_runtime() {
 async fn terminal_transfer_server_validates_owner_and_routes_inactive_busy_replies() {
     let mut test = TransferTest::new(8);
     let start = b"\x1b]5113;ac=send;id=s;pw=sha256:unchanged\x07";
-    test.server
-        .forward_terminal_transfer(test.pane, test.source(), start);
+    test.server.forward_terminal_transfer(
+        test.pane,
+        test.source(),
+        start,
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
     assert_eq!(test.control().decode_command().unwrap(), start);
     let response = b"\x1b]5113;ac=status;id=s;st=T0s=\x07";
     let reply = test.reply(response);
@@ -8062,18 +8071,30 @@ async fn terminal_transfer_server_reports_unavailable_collision_and_backpressure
     let mut test = TransferTest::new(1);
     let start = b"\x1b]5113;ac=send;id=s\x07";
     test.server.clients.get_mut(&1).unwrap().terminal_transfer = false;
-    test.server
-        .forward_terminal_transfer(test.pane, test.source(), start);
+    test.server.forward_terminal_transfer(
+        test.pane,
+        test.source(),
+        start,
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
     assert!(crate::terminal_transfer::session_error(
         &test.input.try_recv().unwrap()
     ));
     assert!(test.server.transfer_routes.is_empty());
     test.server.clients.get_mut(&1).unwrap().terminal_transfer = true;
-    test.server
-        .forward_terminal_transfer(test.pane, test.source(), start);
+    test.server.forward_terminal_transfer(
+        test.pane,
+        test.source(),
+        start,
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
     assert!(!test.control().retire);
-    test.server
-        .forward_terminal_transfer(test.pane, test.source(), start);
+    test.server.forward_terminal_transfer(
+        test.pane,
+        test.source(),
+        start,
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
     assert!(crate::terminal_transfer::session_error(
         &test.input.try_recv().unwrap()
     ));
@@ -8116,6 +8137,7 @@ async fn terminal_transfer_server_terminal_removal_cancels_outer_session() {
         test.pane,
         test.source(),
         b"\x1b]5113;ac=receive;id=s\x07",
+        crate::terminal_transfer::TransferCredit::detached(),
     );
     assert!(!test.control().retire);
     test.server.app.terminal_runtimes.remove(&test.terminal);
@@ -8126,8 +8148,12 @@ async fn terminal_transfer_server_terminal_removal_cancels_outer_session() {
 #[tokio::test]
 async fn terminal_transfer_handoff_aborts_before_disconnecting_client() {
     let mut test = TransferTest::new(8);
-    test.server
-        .forward_terminal_transfer(test.pane, test.source(), b"\x1b]5113;ac=send;id=s\x07");
+    test.server.forward_terminal_transfer(
+        test.pane,
+        test.source(),
+        b"\x1b]5113;ac=send;id=s\x07",
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
     assert!(!test.control().retire);
     test.server.disconnect_all_clients_for_handoff();
     assert!(test.control().retire);
@@ -8141,8 +8167,12 @@ async fn terminal_transfer_handoff_aborts_before_disconnecting_client() {
 async fn terminal_transfer_replaced_runtime_rejects_old_output_and_host_replies() {
     let mut test = TransferTest::new(8);
     let source = test.source();
-    test.server
-        .forward_terminal_transfer(test.pane, source.clone(), b"\x1b]5113;ac=send;id=s\x07");
+    test.server.forward_terminal_transfer(
+        test.pane,
+        source.clone(),
+        b"\x1b]5113;ac=send;id=s\x07",
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
     assert!(!test.control().retire);
     let (runtime, mut replacement_input) =
         crate::terminal::TerminalRuntime::test_with_channel(80, 24);
@@ -8161,8 +8191,12 @@ async fn terminal_transfer_replaced_runtime_rejects_old_output_and_host_replies(
         "stale_transfer"
     );
     assert!(test.control().retire);
-    test.server
-        .forward_terminal_transfer(test.pane, source, b"\x1b]5113;ac=send;id=old\x07");
+    test.server.forward_terminal_transfer(
+        test.pane,
+        source,
+        b"\x1b]5113;ac=send;id=old\x07",
+        crate::terminal_transfer::TransferCredit::detached(),
+    );
     assert!(!test.server.transfer_routes.contains_key("old"));
     assert!(
         replacement_input.try_recv().is_err(),

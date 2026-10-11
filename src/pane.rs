@@ -2181,15 +2181,19 @@ fn publish_terminal_transfers(
     source: &Arc<AtomicU32>,
     commands: Vec<Vec<u8>>,
     events: &mpsc::Sender<AppEvent>,
+    outflow: &Arc<crate::terminal_transfer::TransferOutflow>,
     responses: &mut Vec<Bytes>,
 ) {
     for command in commands {
         // The PTY actor also services input and shutdown. Blocking it on the main
-        // loop can deadlock pane teardown, so congestion aborts the transfer.
+        // loop can deadlock pane teardown, so it pauses reading while `outflow` is
+        // congested instead, and congestion past that still aborts the transfer.
+        let credit = outflow.admit(command.len());
         if let Err(error) = events.try_send(AppEvent::TerminalTransfer {
             pane_id,
             source: crate::terminal_transfer::TransferSource::new(source),
             command,
+            credit,
         }) {
             let AppEvent::TerminalTransfer { command, .. } = error.into_inner() else {
                 continue;
@@ -2591,6 +2595,9 @@ impl PaneRuntime {
             let rt = tokio::runtime::Handle::current();
             let delay_rt = rt.clone();
             let transfer_events = events.clone();
+            let transfer_outflow = Arc::new(crate::terminal_transfer::TransferOutflow::default());
+            #[cfg(unix)]
+            let read_gate = transfer_outflow.clone();
             let on_read = Box::new(move |bytes: &[u8]| {
                 let _content_write_guard = match content_write_lock.lock() {
                     Ok(guard) => guard,
@@ -2607,6 +2614,7 @@ impl PaneRuntime {
                     &child_pid,
                     result.transfer_commands,
                     &transfer_events,
+                    &transfer_outflow,
                     &mut result.terminal_responses,
                 );
                 compression_wake.wake();
@@ -2660,6 +2668,7 @@ impl PaneRuntime {
                 pane_id: pane_id.raw(),
                 master_fd,
                 initially_quiesced: true,
+                read_gate: Some(read_gate),
                 on_read,
                 on_reader_exit: Some(on_reader_exit),
             })?)
@@ -2801,6 +2810,9 @@ impl PaneRuntime {
             let compression_wake = compression.notifier();
             let rt = tokio::runtime::Handle::current();
             let transfer_events = events.clone();
+            let transfer_outflow = Arc::new(crate::terminal_transfer::TransferOutflow::default());
+            #[cfg(unix)]
+            let read_gate = transfer_outflow.clone();
             let on_read = Box::new(move |bytes: &[u8]| {
                 let _content_write_guard = match content_write_lock.lock() {
                     Ok(guard) => guard,
@@ -2817,6 +2829,7 @@ impl PaneRuntime {
                     &child_pid,
                     result.transfer_commands,
                     &transfer_events,
+                    &transfer_outflow,
                     &mut result.terminal_responses,
                 );
                 compression_wake.wake();
@@ -2863,6 +2876,8 @@ impl PaneRuntime {
                 #[cfg(windows)]
                 master: spawned.master,
                 initially_quiesced: false,
+                #[cfg(unix)]
+                read_gate: Some(read_gate),
                 on_read,
                 on_reader_exit: None,
             })?)
@@ -6580,11 +6595,13 @@ mod tests {
         tx.try_send(AppEvent::TerminalBell { pane_id, count: 1 })
             .unwrap();
         let mut responses = Vec::new();
+        let outflow = Arc::new(crate::terminal_transfer::TransferOutflow::default());
         publish_terminal_transfers(
             pane_id,
             &Arc::new(AtomicU32::new(0)),
             vec![b"\x1b]5113;ac=send;id=busy\x07".to_vec()],
             &tx,
+            &outflow,
             &mut responses,
         );
         assert_eq!(responses.len(), 1);

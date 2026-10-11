@@ -31,6 +31,117 @@ impl TransferSource {
     }
 }
 
+/// Commands one pane may have queued towards its outer client before the PTY
+/// reader stops reading. Kept well below the app event channel and the client
+/// writer's transfer queue so an admitted command always fits.
+const MAX_OUTFLOW_COMMANDS: usize = 64;
+const MAX_OUTFLOW_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct OutflowState {
+    commands: usize,
+    bytes: usize,
+    paused: bool,
+}
+
+/// Flow control for transfer commands a pane emits (downloads).
+///
+/// The program writes file data as fast as its tty accepts it. Each command holds
+/// a [`TransferCredit`] until the client writer takes it off its queue; while too
+/// many are outstanding the PTY actor stops reading, so the program is throttled
+/// by tty flow control instead of overflowing a queue and aborting the transfer.
+#[derive(Default)]
+pub(crate) struct TransferOutflow {
+    state: std::sync::Mutex<OutflowState>,
+    waker: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl TransferOutflow {
+    pub(crate) fn admit(self: &std::sync::Arc<Self>, bytes: usize) -> TransferCredit {
+        let mut state = self.lock_state();
+        state.commands += 1;
+        state.bytes = state.bytes.saturating_add(bytes);
+        TransferCredit(std::sync::Arc::new(CreditGuard {
+            outflow: std::sync::Arc::clone(self),
+            bytes,
+        }))
+    }
+
+    /// Whether the PTY reader should hold off. Once congested it stays so until
+    /// half the window has drained, so the reader is not woken per command.
+    #[cfg(any(unix, test))]
+    pub(crate) fn congested(&self) -> bool {
+        let mut state = self.lock_state();
+        if state.commands >= MAX_OUTFLOW_COMMANDS || state.bytes >= MAX_OUTFLOW_BYTES {
+            state.paused = true;
+        }
+        state.paused
+    }
+
+    /// Called when a congested window has drained enough to resume reading.
+    #[cfg(any(unix, test))]
+    pub(crate) fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        let _ = self.waker.set(Box::new(waker));
+    }
+
+    fn release(&self, bytes: usize) {
+        let resumed = {
+            let mut state = self.lock_state();
+            state.commands = state.commands.saturating_sub(1);
+            state.bytes = state.bytes.saturating_sub(bytes);
+            let drained =
+                state.commands <= MAX_OUTFLOW_COMMANDS / 2 && state.bytes <= MAX_OUTFLOW_BYTES / 2;
+            let resumed = state.paused && drained;
+            state.paused &= !drained;
+            resumed
+        };
+        if resumed {
+            if let Some(waker) = self.waker.get() {
+                waker();
+            }
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, OutflowState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+struct CreditGuard {
+    outflow: std::sync::Arc<TransferOutflow>,
+    bytes: usize,
+}
+
+impl Drop for CreditGuard {
+    fn drop(&mut self) {
+        self.outflow.release(self.bytes);
+    }
+}
+
+/// Window space held by one queued transfer command; returned when the last
+/// clone is dropped, wherever the command ends up.
+#[derive(Clone)]
+pub(crate) struct TransferCredit(
+    // Never read: the guard is held only so its Drop returns the window space.
+    #[allow(dead_code)] std::sync::Arc<CreditGuard>,
+);
+
+#[cfg(test)]
+impl TransferCredit {
+    /// A credit tied to no pane, for tests that inject commands directly.
+    pub(crate) fn detached() -> Self {
+        std::sync::Arc::new(TransferOutflow::default()).admit(0)
+    }
+}
+
+impl std::fmt::Debug for TransferCredit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TransferCredit")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferPacket {
     pub raw: Vec<u8>,
@@ -677,6 +788,42 @@ mod tests {
 
     fn command(action: &str, id: &str) -> Vec<u8> {
         format!("\x1b]5113;ac={action};id={id}\x1b\\").into_bytes()
+    }
+
+    #[test]
+    fn outflow_pauses_at_its_limit_and_wakes_once_half_has_drained() {
+        let outflow = std::sync::Arc::new(TransferOutflow::default());
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = wakes.clone();
+        outflow.set_waker(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        let wakes = || wakes.load(std::sync::atomic::Ordering::Relaxed);
+
+        let mut credits: Vec<_> = (1..MAX_OUTFLOW_COMMANDS)
+            .map(|_| outflow.admit(1))
+            .collect();
+        assert!(!outflow.congested());
+        credits.push(outflow.admit(1));
+        assert!(outflow.congested());
+
+        // Clones travel with the event and the queued frame; only the last releases.
+        let clone = credits[0].clone();
+        credits.truncate(MAX_OUTFLOW_COMMANDS / 2 + 1);
+        assert!(outflow.congested(), "stays paused until half has drained");
+        drop(clone);
+        assert_eq!(wakes(), 0);
+        credits.pop();
+        assert_eq!(wakes(), 1);
+        assert!(!outflow.congested());
+        credits.clear();
+        assert_eq!(wakes(), 1, "an uncongested window never wakes the reader");
+
+        let large = outflow.admit(MAX_OUTFLOW_BYTES);
+        assert!(outflow.congested(), "bytes congest independently of count");
+        drop(large);
+        assert_eq!(wakes(), 2);
+        assert!(!outflow.congested());
     }
 
     #[test]
