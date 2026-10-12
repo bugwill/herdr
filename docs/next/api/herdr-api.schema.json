@@ -3,6 +3,644 @@
   "protocol": 22,
   "schema_version": 1,
   "schemas": {
+    "control_record": {
+      "$defs": {
+        "GeometryController": {
+          "description": "The connection that sizes a tab, and the chrome it asked for.",
+          "properties": {
+            "chrome": {
+              "$ref": "#/schemas/control_record/$defs/TabChrome",
+              "default": "server"
+            },
+            "connection_id": {
+              "description": "Connection id for `control`, client id for `client`, absent for `none`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/schemas/control_record/$defs/GeometryControllerKind"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        "GeometryControllerKind": {
+          "oneOf": [
+            {
+              "const": "control",
+              "description": "A control stream owns the tab's geometry.",
+              "type": "string"
+            },
+            {
+              "const": "client",
+              "description": "A Herdr client (TUI or endpoint shell) owns it.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Nobody claimed it; the tab follows the shared view area.",
+              "type": "string"
+            }
+          ]
+        },
+        "PaneLayoutPane": {
+          "properties": {
+            "focused": {
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "rect": {
+              "$ref": "#/schemas/control_record/$defs/PaneLayoutRect"
+            },
+            "terminal_size": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/control_record/$defs/PaneTerminalSize"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Actual terminal grid, when it differs from the tab's layout units."
+            }
+          },
+          "required": [
+            "pane_id",
+            "focused",
+            "rect"
+          ],
+          "type": "object"
+        },
+        "PaneLayoutRect": {
+          "properties": {
+            "height": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "width": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "x": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "type": "object"
+        },
+        "PaneLayoutSnapshot": {
+          "properties": {
+            "area": {
+              "$ref": "#/schemas/control_record/$defs/PaneLayoutRect"
+            },
+            "focused_pane_id": {
+              "type": "string"
+            },
+            "geometry_controller": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/control_record/$defs/GeometryController"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who sizes this tab. Absent on servers without geometry ownership."
+            },
+            "panes": {
+              "items": {
+                "$ref": "#/schemas/control_record/$defs/PaneLayoutPane"
+              },
+              "type": "array"
+            },
+            "splits": {
+              "items": {
+                "$ref": "#/schemas/control_record/$defs/PaneLayoutSplit"
+              },
+              "type": "array"
+            },
+            "tab_id": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "type": "string"
+            },
+            "zoomed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "tab_id",
+            "zoomed",
+            "area",
+            "focused_pane_id",
+            "panes",
+            "splits"
+          ],
+          "type": "object"
+        },
+        "PaneLayoutSplit": {
+          "properties": {
+            "direction": {
+              "$ref": "#/schemas/control_record/$defs/SplitDirection"
+            },
+            "id": {
+              "type": "string"
+            },
+            "ratio": {
+              "format": "float",
+              "type": "number"
+            },
+            "rect": {
+              "$ref": "#/schemas/control_record/$defs/PaneLayoutRect"
+            }
+          },
+          "required": [
+            "id",
+            "direction",
+            "ratio",
+            "rect"
+          ],
+          "type": "object"
+        },
+        "PaneScrollInfo": {
+          "properties": {
+            "max_offset_from_bottom": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset_from_bottom": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "viewport_rows": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "offset_from_bottom",
+            "max_offset_from_bottom",
+            "viewport_rows"
+          ],
+          "type": "object"
+        },
+        "PaneTerminalSize": {
+          "description": "Independent terminal grids, negotiated separately from tab layout coordinates.",
+          "properties": {
+            "cell_height_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cols",
+            "rows",
+            "cell_width_px",
+            "cell_height_px"
+          ],
+          "type": "object"
+        },
+        "SplitDirection": {
+          "enum": [
+            "right",
+            "down"
+          ],
+          "type": "string"
+        },
+        "TabChrome": {
+          "description": "Layout chrome for a tab a control stream sizes.",
+          "oneOf": [
+            {
+              "const": "server",
+              "description": "Borders, gaps, and scrollbar gutters follow the server's config.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Panes tile the area exactly; the client draws its own dividers.",
+              "type": "string"
+            }
+          ]
+        },
+        "TerminalCursorInfo": {
+          "properties": {
+            "pending_wrap": {
+              "default": false,
+              "description": "The next printable wraps to the next row: the cursor sits on the\nlast column after a print. A client's cursor-position command\nclears that, so it has to be re-established.",
+              "type": "boolean"
+            },
+            "pending_wrap_cell": {
+              "description": "The cell under the cursor as styled VT, present with `pending_wrap`,\nso reprinting it sets the flag again without changing the screen.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "shape": {
+              "description": "DECSCUSR parameter (0 to 6).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "x": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "visible",
+            "shape"
+          ],
+          "type": "object"
+        },
+        "TerminalDetachReason": {
+          "enum": [
+            "takeover",
+            "closed"
+          ],
+          "type": "string"
+        },
+        "TerminalScreenKind": {
+          "enum": [
+            "primary",
+            "alternate"
+          ],
+          "type": "string"
+        },
+        "TerminalSnapshot": {
+          "description": "Atomic capture of a terminal taken at attach or on request. Output\nrecords with `seq` greater than this snapshot's `seq` were produced\nafter it.",
+          "properties": {
+            "active_screen": {
+              "$ref": "#/schemas/control_record/$defs/TerminalScreenKind"
+            },
+            "alternate": {
+              "description": "Alternate screen contents as ANSI when it is active.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cursor": {
+              "$ref": "#/schemas/control_record/$defs/TerminalCursorInfo"
+            },
+            "pen_ansi": {
+              "default": "",
+              "description": "The active pen alone (SGR, hyperlink, protection), for restoring\nit after the client prints anything of its own.",
+              "type": "string"
+            },
+            "primary": {
+              "description": "Primary screen scrollback plus screen as unwrapped ANSI. Absent when\nthe alternate screen is active, because only the active screen can\nbe read.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/schemas/control_record/$defs/TerminalStateInfo"
+            },
+            "state_ansi": {
+              "description": "Mode and keyboard-protocol sequences that restore terminal state.",
+              "type": "string"
+            },
+            "truncated": {
+              "description": "True when `history_limit_bytes` cut older history.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "seq",
+            "active_screen",
+            "state_ansi",
+            "cursor",
+            "state",
+            "truncated"
+          ],
+          "type": "object"
+        },
+        "TerminalStateInfo": {
+          "description": "Terminal facts captured with the snapshot. Everything here is also\nencoded in `state_ansi`; the fields exist so a client can read them\nwithout parsing.",
+          "properties": {
+            "application_cursor": {
+              "type": "boolean"
+            },
+            "bracketed_paste": {
+              "type": "boolean"
+            },
+            "color_scheme_reporting": {
+              "type": "boolean"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "focus_reporting": {
+              "type": "boolean"
+            },
+            "kitty_keyboard_flags": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modify_other_keys_level": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mouse_alternate_scroll": {
+              "type": "boolean"
+            },
+            "mouse_reporting": {
+              "type": "boolean"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "scroll": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/control_record/$defs/PaneScrollInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sgr_pixel_mouse": {
+              "type": "boolean"
+            },
+            "synchronized_output": {
+              "type": "boolean"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "cols",
+            "rows",
+            "application_cursor",
+            "bracketed_paste",
+            "focus_reporting",
+            "mouse_reporting",
+            "sgr_pixel_mouse",
+            "mouse_alternate_scroll",
+            "synchronized_output",
+            "color_scheme_reporting",
+            "kitty_keyboard_flags",
+            "modify_other_keys_level"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Records pushed on a control stream outside request/response pairs.",
+      "oneOf": [
+        {
+          "properties": {
+            "attach_id": {
+              "type": "string"
+            },
+            "snapshot": {
+              "$ref": "#/schemas/control_record/$defs/TerminalSnapshot"
+            },
+            "type": {
+              "const": "terminal.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "attach_id",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attach_id": {
+              "type": "string"
+            },
+            "bytes": {
+              "description": "Base64 raw PTY bytes.",
+              "type": "string"
+            },
+            "seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "terminal.output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "attach_id",
+            "seq",
+            "bytes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Output was dropped because the client fell behind; request\n`terminal.snapshot` to resynchronize.",
+          "properties": {
+            "attach_id": {
+              "type": "string"
+            },
+            "dropped_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "terminal.gap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "attach_id",
+            "seq",
+            "dropped_bytes"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attach_id": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/schemas/control_record/$defs/TerminalDetachReason"
+            },
+            "type": {
+              "const": "terminal.detached",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "attach_id",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A tab's pane rectangles as the terminals were (or are about to be)\nsized, ordered on the stream ahead of any output drawn at the new\nsize. Sent for every tab geometry change while a control stream is\nopen, whichever client caused it.",
+          "properties": {
+            "layout": {
+              "$ref": "#/schemas/control_record/$defs/PaneLayoutSnapshot"
+            },
+            "type": {
+              "const": "tab.layout",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "layout"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether this attach now answers the pane's terminal queries. Sent\nonly on control protocol 2 and later.",
+          "properties": {
+            "answers_queries": {
+              "type": "boolean"
+            },
+            "attach_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "terminal.authority",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "attach_id",
+            "answers_queries"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Subscription events were lost because the stream fell behind; the\nnext event delivered has sequence `resume_sequence`. Protocol 2+.",
+          "properties": {
+            "dropped": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "resume_sequence": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "events.gap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "dropped",
+            "resume_sequence"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ControlRecord"
+    },
     "error_response": {
       "$defs": {
         "ErrorBody": {
@@ -723,6 +1361,40 @@
                 "layout"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "geometry_controller": {
+                  "$ref": "#/schemas/event/$defs/GeometryController"
+                },
+                "previous": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/GeometryController"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "tab_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "tab_geometry_changed",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "tab_id",
+                "workspace_id",
+                "geometry_controller"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -744,6 +1416,7 @@
             "tab_renamed",
             "tab_moved",
             "tab_focused",
+            "tab_geometry_changed",
             "pane_created",
             "pane_closed",
             "pane_updated",
@@ -756,6 +1429,74 @@
             "layout_updated"
           ],
           "type": "string"
+        },
+        "ForegroundProcessInfo": {
+          "properties": {
+            "argv": {
+              "description": "Leading arguments, including argv[0], capped in count and per-argument length.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "is_shell": {
+              "description": "True when the foreground job is the pane's own shell, i.e. at a prompt.",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Basename of the foreground job leader, without a login shell's leading `-`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "is_shell"
+          ],
+          "type": "object"
+        },
+        "GeometryController": {
+          "description": "The connection that sizes a tab, and the chrome it asked for.",
+          "properties": {
+            "chrome": {
+              "$ref": "#/schemas/event/$defs/TabChrome",
+              "default": "server"
+            },
+            "connection_id": {
+              "description": "Connection id for `control`, client id for `client`, absent for `none`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/schemas/event/$defs/GeometryControllerKind"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        "GeometryControllerKind": {
+          "oneOf": [
+            {
+              "const": "control",
+              "description": "A control stream owns the tab's geometry.",
+              "type": "string"
+            },
+            {
+              "const": "client",
+              "description": "A Herdr client (TUI or endpoint shell) owns it.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Nobody claimed it; the tab follows the shared view area.",
+              "type": "string"
+            }
+          ]
         },
         "PaneInfo": {
           "properties": {
@@ -797,6 +1538,16 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "foreground_process": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/ForegroundProcessInfo"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "label": {
@@ -894,6 +1645,17 @@
             },
             "rect": {
               "$ref": "#/schemas/event/$defs/PaneLayoutRect"
+            },
+            "terminal_size": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/PaneTerminalSize"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Actual terminal grid, when it differs from the tab's layout units."
             }
           },
           "required": [
@@ -945,6 +1707,17 @@
             },
             "focused_pane_id": {
               "type": "string"
+            },
+            "geometry_controller": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/GeometryController"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who sizes this tab. Absent on servers without geometry ownership."
             },
             "panes": {
               "items": {
@@ -1028,12 +1801,61 @@
           ],
           "type": "object"
         },
+        "PaneTerminalSize": {
+          "description": "Independent terminal grids, negotiated separately from tab layout coordinates.",
+          "properties": {
+            "cell_height_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cols",
+            "rows",
+            "cell_width_px",
+            "cell_height_px"
+          ],
+          "type": "object"
+        },
         "SplitDirection": {
           "enum": [
             "right",
             "down"
           ],
           "type": "string"
+        },
+        "TabChrome": {
+          "description": "Layout chrome for a tab a control stream sizes.",
+          "oneOf": [
+            {
+              "const": "server",
+              "description": "Borders, gaps, and scrollbar gutters follow the server's config.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Panes tile the area exactly; the client draws its own dividers.",
+              "type": "string"
+            }
+          ]
         },
         "TabInfo": {
           "properties": {
@@ -1757,6 +2579,43 @@
           "required": [
             "command_id"
           ],
+          "type": "object"
+        },
+        "ControlClientInfo": {
+          "description": "Identity a control client declares on `control.open`.",
+          "properties": {
+            "name": {
+              "default": "",
+              "type": "string"
+            },
+            "protocol": {
+              "default": 0,
+              "description": "Highest control stream protocol the client speaks; the server\nnegotiates down to what it supports.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "default": "",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "ControlOpenParams": {
+          "properties": {
+            "client": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/ControlClientInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who is opening the stream. Absent for protocol 1 clients."
+            }
+          },
           "type": "object"
         },
         "EmptyParams": {
@@ -3306,6 +4165,40 @@
           ],
           "type": "object"
         },
+        "PaneTerminalSize": {
+          "description": "Independent terminal grids, negotiated separately from tab layout coordinates.",
+          "properties": {
+            "cell_height_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cols",
+            "rows",
+            "cell_width_px",
+            "cell_height_px"
+          ],
+          "type": "object"
+        },
         "PaneTextPoint": {
           "properties": {
             "col": {
@@ -4097,6 +4990,18 @@
             {
               "properties": {
                 "type": {
+                  "const": "tab.geometry_changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "type": {
                   "const": "pane.created",
                   "type": "string"
                 }
@@ -4270,6 +5175,39 @@
             }
           ]
         },
+        "TabChrome": {
+          "description": "Layout chrome for a tab a control stream sizes.",
+          "oneOf": [
+            {
+              "const": "server",
+              "description": "Borders, gaps, and scrollbar gutters follow the server's config.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Panes tile the area exactly; the client draws its own dividers.",
+              "type": "string"
+            }
+          ]
+        },
+        "TabClaimGeometryParams": {
+          "description": "`tab.claim_geometry`: take a tab's geometry with the size this stream\nstored for it. `attach_id` names the tab through an attach instead.",
+          "properties": {
+            "attach_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tab_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "TabCreateParams": {
           "properties": {
             "cwd": {
@@ -4346,6 +5284,107 @@
           ],
           "type": "object"
         },
+        "TabSetGeometryParams": {
+          "properties": {
+            "cell_height_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "chrome": {
+              "$ref": "#/schemas/request/$defs/TabChrome",
+              "default": "server",
+              "description": "Whether Herdr lays the tab out with its own borders, gaps, and\nscrollbar gutters, or hands the client bare pane rectangles."
+            },
+            "claim": {
+              "default": true,
+              "description": "Take the tab's geometry now (the default). With `false` the size is\nonly stored, for a later `tab.claim_geometry` or input-driven claim.",
+              "type": "boolean"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tab_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab_id",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        "TabSetPaneGeometryParams": {
+          "properties": {
+            "cell_height_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "chrome": {
+              "$ref": "#/schemas/request/$defs/TabChrome",
+              "default": "server",
+              "description": "Whether Herdr lays the tab out with its own borders, gaps, and\nscrollbar gutters, or hands the client bare pane rectangles."
+            },
+            "claim": {
+              "default": true,
+              "description": "Take the tab's geometry now (the default). With `false` the size is\nonly stored, for a later `tab.claim_geometry` or input-driven claim.",
+              "type": "boolean"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "panes": {
+              "additionalProperties": {
+                "$ref": "#/schemas/request/$defs/PaneTerminalSize"
+              },
+              "type": "object"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tab_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab_id",
+            "cols",
+            "rows",
+            "panes"
+          ],
+          "type": "object"
+        },
         "TabTarget": {
           "properties": {
             "tab_id": {
@@ -4354,6 +5393,180 @@
           },
           "required": [
             "tab_id"
+          ],
+          "type": "object"
+        },
+        "TerminalAttachGeometry": {
+          "description": "Who decides the pane's size while the attach owns the terminal.",
+          "oneOf": [
+            {
+              "const": "tab",
+              "description": "Sizes follow the tab layout; the client drives it with `tab.set_geometry`.",
+              "type": "string"
+            },
+            {
+              "const": "terminal",
+              "description": "The client sizes this one terminal with `terminal.resize` and Herdr\nlocks the tab layout out of it, like a direct terminal attach.",
+              "type": "string"
+            }
+          ]
+        },
+        "TerminalAttachMode": {
+          "oneOf": [
+            {
+              "const": "raw",
+              "description": "Stream the pane's raw PTY output bytes.",
+              "type": "string"
+            }
+          ]
+        },
+        "TerminalAttachParams": {
+          "properties": {
+            "answer_queries": {
+              "$ref": "#/schemas/request/$defs/TerminalQueryAuthority",
+              "default": "client"
+            },
+            "cell_height_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "geometry": {
+              "$ref": "#/schemas/request/$defs/TerminalAttachGeometry",
+              "default": "tab"
+            },
+            "history_limit_bytes": {
+              "description": "Upper bound on primary-screen history bytes in the snapshot.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/schemas/request/$defs/TerminalAttachMode",
+              "default": "raw"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "takeover": {
+              "default": false,
+              "type": "boolean"
+            },
+            "target": {
+              "description": "Pane id, terminal id, or agent name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "TerminalAttachTarget": {
+          "properties": {
+            "attach_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "attach_id"
+          ],
+          "type": "object"
+        },
+        "TerminalInputParams": {
+          "properties": {
+            "attach_id": {
+              "type": "string"
+            },
+            "auto": {
+              "description": "The client's emulator answered a query (DA, CPR, colours) rather\nthan the user typing: forwarded only from the query authority and\nnever counted as interaction.",
+              "type": "boolean"
+            },
+            "bytes": {
+              "description": "Base64 bytes written to the PTY verbatim.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "attach_id",
+            "bytes"
+          ],
+          "type": "object"
+        },
+        "TerminalQueryAuthority": {
+          "description": "Which terminal emulator answers queries the pane application sends\n(device attributes, XTGETTCAP, OSC color queries).",
+          "oneOf": [
+            {
+              "const": "client",
+              "description": "The attaching client answers; Herdr suppresses its own replies while\nthe attach owns the terminal.",
+              "type": "string"
+            },
+            {
+              "const": "server",
+              "description": "Herdr keeps answering as it does for every other client.",
+              "type": "string"
+            }
+          ]
+        },
+        "TerminalResizeParams": {
+          "properties": {
+            "attach_id": {
+              "type": "string"
+            },
+            "cell_height_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "attach_id",
+            "cols",
+            "rows"
           ],
           "type": "object"
         },
@@ -6382,6 +7595,182 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "control.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ControlOpenParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "control.close",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.attach",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TerminalAttachParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.detach",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TerminalAttachTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.input",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TerminalInputParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.snapshot",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TerminalAttachTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "terminal.resize",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TerminalResizeParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "tab.set_geometry",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TabSetGeometryParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "tab.set_pane_geometry",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TabSetPaneGeometryParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "tab.claim_geometry",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/TabClaimGeometryParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "control.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6861,6 +8250,151 @@
             "failed"
           ],
           "type": "string"
+        },
+        "ControlAttachInfo": {
+          "properties": {
+            "answer_queries": {
+              "$ref": "#/schemas/success_response/$defs/TerminalQueryAuthority"
+            },
+            "answers_queries": {
+              "description": "Whether this attach is the one emulator answering the pane's queries.",
+              "type": "boolean"
+            },
+            "attach_id": {
+              "type": "string"
+            },
+            "geometry": {
+              "$ref": "#/schemas/success_response/$defs/TerminalAttachGeometry"
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "terminal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "attach_id",
+            "terminal_id",
+            "geometry",
+            "answer_queries",
+            "answers_queries"
+          ],
+          "type": "object"
+        },
+        "ControlClientInfo": {
+          "description": "Identity a control client declares on `control.open`.",
+          "properties": {
+            "name": {
+              "default": "",
+              "type": "string"
+            },
+            "protocol": {
+              "default": 0,
+              "description": "Highest control stream protocol the client speaks; the server\nnegotiates down to what it supports.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "default": "",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "ControlConnectionInfo": {
+          "description": "One open control stream, as `control.list` reports it.",
+          "properties": {
+            "attaches": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/ControlAttachInfo"
+              },
+              "type": "array"
+            },
+            "client": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/ControlClientInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "connection_id": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "control_protocol": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tabs": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/ControlTabInfo"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "connection_id",
+            "control_protocol",
+            "attaches",
+            "tabs"
+          ],
+          "type": "object"
+        },
+        "ControlTabInfo": {
+          "description": "A tab a control stream stored a size for. `controller` is true while the\nstream owns the tab's geometry.",
+          "properties": {
+            "cell_height_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "chrome": {
+              "$ref": "#/schemas/success_response/$defs/TabChrome"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "controller": {
+              "type": "boolean"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tab_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab_id",
+            "cols",
+            "rows",
+            "cell_width_px",
+            "cell_height_px",
+            "chrome",
+            "controller"
+          ],
+          "type": "object"
         },
         "EventData": {
           "oneOf": [
@@ -7506,6 +9040,40 @@
                 "layout"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "geometry_controller": {
+                  "$ref": "#/schemas/success_response/$defs/GeometryController"
+                },
+                "previous": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/GeometryController"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "tab_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "tab_geometry_changed",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "tab_id",
+                "workspace_id",
+                "geometry_controller"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -7542,6 +9110,7 @@
             "tab_renamed",
             "tab_moved",
             "tab_focused",
+            "tab_geometry_changed",
             "pane_created",
             "pane_closed",
             "pane_updated",
@@ -7554,6 +9123,74 @@
             "layout_updated"
           ],
           "type": "string"
+        },
+        "ForegroundProcessInfo": {
+          "properties": {
+            "argv": {
+              "description": "Leading arguments, including argv[0], capped in count and per-argument length.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "is_shell": {
+              "description": "True when the foreground job is the pane's own shell, i.e. at a prompt.",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Basename of the foreground job leader, without a login shell's leading `-`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "is_shell"
+          ],
+          "type": "object"
+        },
+        "GeometryController": {
+          "description": "The connection that sizes a tab, and the chrome it asked for.",
+          "properties": {
+            "chrome": {
+              "$ref": "#/schemas/success_response/$defs/TabChrome",
+              "default": "server"
+            },
+            "connection_id": {
+              "description": "Connection id for `control`, client id for `client`, absent for `none`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/schemas/success_response/$defs/GeometryControllerKind"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        "GeometryControllerKind": {
+          "oneOf": [
+            {
+              "const": "control",
+              "description": "A control stream owns the tab's geometry.",
+              "type": "string"
+            },
+            {
+              "const": "client",
+              "description": "A Herdr client (TUI or endpoint shell) owns it.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Nobody claimed it; the tab follows the shared view area.",
+              "type": "string"
+            }
+          ]
         },
         "InstalledPluginInfo": {
           "properties": {
@@ -7977,6 +9614,16 @@
                 "null"
               ]
             },
+            "foreground_process": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/ForegroundProcessInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "label": {
               "type": [
                 "string",
@@ -8072,6 +9719,17 @@
             },
             "rect": {
               "$ref": "#/schemas/success_response/$defs/PaneLayoutRect"
+            },
+            "terminal_size": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PaneTerminalSize"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Actual terminal grid, when it differs from the tab's layout units."
             }
           },
           "required": [
@@ -8123,6 +9781,17 @@
             },
             "focused_pane_id": {
               "type": "string"
+            },
+            "geometry_controller": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/GeometryController"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who sizes this tab. Absent on servers without geometry ownership."
             },
             "panes": {
               "items": {
@@ -8562,6 +10231,40 @@
             "source_pane_id",
             "focused_pane_id",
             "layout"
+          ],
+          "type": "object"
+        },
+        "PaneTerminalSize": {
+          "description": "Independent terminal grids, negotiated separately from tab layout coordinates.",
+          "properties": {
+            "cell_height_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cell_width_px": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cols",
+            "rows",
+            "cell_width_px",
+            "cell_height_px"
           ],
           "type": "object"
         },
@@ -10475,6 +12178,112 @@
               "type": "object"
             },
             {
+              "description": "A control stream is open on this connection.",
+              "properties": {
+                "boot_id": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/ServerCapabilities"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "connection_id": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "control_protocol": {
+                  "default": 0,
+                  "description": "Control stream protocol negotiated for this connection.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "protocol": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "control_opened",
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "connection_id",
+                "boot_id",
+                "version",
+                "protocol"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Open control streams and what they hold.",
+              "properties": {
+                "connections": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/ControlConnectionInfo"
+                  },
+                  "type": "array"
+                },
+                "self_connection_id": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "control_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "connections"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A raw terminal attach is live; its `terminal.snapshot` record follows.",
+              "properties": {
+                "attach_id": {
+                  "type": "string"
+                },
+                "pane_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "terminal_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "terminal_attached",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "attach_id",
+                "terminal_id"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "type": {
                   "const": "ok",
@@ -10490,6 +12299,13 @@
         },
         "ServerCapabilities": {
           "properties": {
+            "control_features": {
+              "description": "Control stream features by name; clients gate on these, not on the\nprotocol number alone.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "detached_server_daemon": {
               "default": false,
               "type": "boolean"
@@ -10511,6 +12327,15 @@
             "live_handoff": {
               "type": "boolean"
             },
+            "server_pid": {
+              "description": "Process id of the server, for clients that key state on a server instance.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "ssh_agent_registration": {
               "default": false,
               "description": "Supports connection-scoped `server.ssh_agent.register` on the local JSON API.",
@@ -10520,6 +12345,13 @@
               "default": false,
               "description": "Whether this server supports explicit client-shell surface interest.",
               "type": "boolean"
+            },
+            "terminal_control_stream": {
+              "default": 0,
+              "description": "Control stream protocol supported by this server; 0 when unsupported.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
@@ -10604,6 +12436,21 @@
           ],
           "type": "string"
         },
+        "TabChrome": {
+          "description": "Layout chrome for a tab a control stream sizes.",
+          "oneOf": [
+            {
+              "const": "server",
+              "description": "Borders, gaps, and scrollbar gutters follow the server's config.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Panes tile the area exactly; the client draws its own dividers.",
+              "type": "string"
+            }
+          ]
+        },
         "TabInfo": {
           "properties": {
             "agent_status": {
@@ -10642,6 +12489,36 @@
             "agent_status"
           ],
           "type": "object"
+        },
+        "TerminalAttachGeometry": {
+          "description": "Who decides the pane's size while the attach owns the terminal.",
+          "oneOf": [
+            {
+              "const": "tab",
+              "description": "Sizes follow the tab layout; the client drives it with `tab.set_geometry`.",
+              "type": "string"
+            },
+            {
+              "const": "terminal",
+              "description": "The client sizes this one terminal with `terminal.resize` and Herdr\nlocks the tab layout out of it, like a direct terminal attach.",
+              "type": "string"
+            }
+          ]
+        },
+        "TerminalQueryAuthority": {
+          "description": "Which terminal emulator answers queries the pane application sends\n(device attributes, XTGETTCAP, OSC color queries).",
+          "oneOf": [
+            {
+              "const": "client",
+              "description": "The attaching client answers; Herdr suppresses its own replies while\nthe attach owns the terminal.",
+              "type": "string"
+            },
+            {
+              "const": "server",
+              "description": "Herdr keeps answering as it does for every other client.",
+              "type": "string"
+            }
+          ]
         },
         "WorkspaceInfo": {
           "properties": {

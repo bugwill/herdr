@@ -75,6 +75,8 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 
 mod bootstrap;
 mod client_views;
+mod control_geometry;
+mod control_stream;
 mod endpoint_requests;
 mod lifecycle;
 mod native_graphics;
@@ -222,10 +224,14 @@ pub struct HeadlessServer {
     server_config_diagnostic: Option<String>,
     /// Server config warning with keybinding diagnostics removed for local-keybinding clients.
     server_config_diagnostic_without_keybindings: Option<String>,
-    /// Writable direct attach owner per terminal id string.
+    /// Direct binary attach owner per terminal id string. Control stream
+    /// attaches share terminals and live in `control_connections` instead.
     terminal_attach_owners: HashMap<String, u64>,
     /// Kitty transfer sessions pinned to their initiating client and terminal.
     transfer_routes: HashMap<String, terminal_transfer::TransferRoute>,
+    /// Open control streams keyed by connection id.
+    control_connections: HashMap<u64, control_stream::ControlConnectionState>,
+    next_control_connection_id: u64,
     /// Deferred application-history reads currently driving alternate-screen viewports.
     pending_alt_screen_reads: Vec<crate::server::alt_screen_read::PendingAltScreenRead>,
     /// Reads waiting for an alternate-screen traversal of the same terminal to finish.
@@ -371,6 +377,8 @@ impl HeadlessServer {
             server_config_diagnostic_without_keybindings,
             terminal_attach_owners: HashMap::new(),
             transfer_routes: HashMap::new(),
+            control_connections: HashMap::new(),
+            next_control_connection_id: 1,
             pending_alt_screen_reads: Vec::new(),
             deferred_alt_screen_reads: Vec::new(),
             next_activity_stamp: 1,
@@ -902,6 +910,7 @@ impl HeadlessServer {
             .values()
             .filter(|client| client.is_active_shell_client() && client.writer.is_some())
             .count()
+            + self.control_connections_with_tab_claims()
     }
 
     fn client_supports_direct_graphics(&self, client_id: u64) -> bool {
@@ -946,6 +955,7 @@ impl HeadlessServer {
         let removed = self.clients.remove(&client_id);
         self.tab_geometry_controllers
             .retain(|_, controller_id| *controller_id != client_id);
+        self.sync_control_geometry_tabs();
         if let Some(mut removed) = removed {
             let held_inputs = removed.drain_shell_held_inputs();
             self.release_client_shell_inputs(client_id, held_inputs);
@@ -1766,8 +1776,16 @@ impl HeadlessServer {
             return false;
         }
 
-        if let Some(existing_owner) = self.terminal_attach_owners.get(&terminal_id).copied() {
-            if existing_owner != client_id && !takeover {
+        // A direct client sizes the terminal itself, so it cannot share it
+        // with anyone: not another direct client, not tab-following taps.
+        let existing_owner = self
+            .terminal_attach_owners
+            .get(&terminal_id)
+            .copied()
+            .filter(|owner| *owner != client_id);
+        let control_attached = self.terminal_has_control_attaches(&terminal_id);
+        if existing_owner.is_some() || control_attached {
+            if !takeover {
                 self.send_to_client(
                     client_id,
                     ServerMessage::ServerShutdown {
@@ -1779,7 +1797,7 @@ impl HeadlessServer {
                 self.remove_client_and_resize_if_needed(client_id);
                 return false;
             }
-            if existing_owner != client_id {
+            if let Some(existing_owner) = existing_owner {
                 self.send_to_client(
                     existing_owner,
                     ServerMessage::ServerShutdown {
@@ -1788,6 +1806,11 @@ impl HeadlessServer {
                 );
                 self.remove_client_and_resize_if_needed(existing_owner);
             }
+            self.detach_control_attaches_for_terminal(
+                &terminal_id,
+                api::schema::TerminalDetachReason::Takeover,
+                control_stream::EvictScope::All,
+            );
         }
 
         let stamp = self.allocate_activity_stamp();
@@ -2714,9 +2737,7 @@ impl HeadlessServer {
         }
         let lines = lines.unwrap_or(80).min(1000) as usize;
         if lines == 0
-            || self
-                .terminal_attach_owners
-                .contains_key(target.terminal_id.as_str())
+            || self.terminal_is_attached(target.terminal_id.as_str())
             || self
                 .pending_alt_screen_reads
                 .iter()
@@ -2762,9 +2783,7 @@ impl HeadlessServer {
                 .terminals
                 .get(&read.terminal_id)
                 .is_some_and(|terminal| terminal.state == crate::detect::AgentState::Idle);
-            let attached = self
-                .terminal_attach_owners
-                .contains_key(read.terminal_id.as_str());
+            let attached = self.terminal_is_attached(read.terminal_id.as_str());
             let outcome = if remains_idle && !attached {
                 read.poll(runtime, now)
             } else {
@@ -2872,6 +2891,12 @@ impl HeadlessServer {
             });
             let _ = msg.respond_to.send(response);
             return false;
+        }
+
+        if let Some(response) = self.handle_control_api_request(&msg) {
+            let changed = api::request_changes_ui(&msg.request);
+            let _ = msg.respond_to.send(response);
+            return changed;
         }
 
         let frozen_alt_screen_read = match self.alt_screen_read_conflict(&msg.request) {

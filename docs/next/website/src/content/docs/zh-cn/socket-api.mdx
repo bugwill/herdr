@@ -576,6 +576,18 @@ Herdr 存有原生会话引用时,`pane.get`、`pane.list`、`agent.get` 和 `ag
 
 当 Herdr 能解析当前控制窗格 PTY 的进程的 cwd 时,`pane.get`、`pane.list`、`agent.get` 和 `agent.list` 也暴露 `foreground_cwd`。已有的 `cwd` 字段仍然是用于标签、follow-cwd 行为和恢复会话状态的窗格/工作区 cwd。
 
+`PaneInfo` 还暴露可选的 `foreground_process` 对象,描述窗格前台的作业。`name` 是作业首进程的可执行文件名(去掉登录 shell 开头的 `-`),`argv` 最多包含开头的 16 个参数,每个最多 256 字节,`is_shell` 在作业首进程是窗格自己的 shell 进程且处于提示符时为 true,即 Herdr 为窗格启动且启动参数未变的交互式 shell,或不带脚本或 `-c` 操作数的 shell。作为窗格启动命令运行的程序,或 shell 通过 `exec` 替换成的程序,报告为 `false`。任一值变化时 Herdr 会发出 `pane.updated`。Herdr 尚未检查窗格前台作业时,该字段被省略;在 Windows 上 Herdr 无法确定一般的前台作业,因此该字段始终被省略。
+
+```json
+{
+  "foreground_process": {
+    "name": "htop",
+    "argv": ["htop", "-d", "5"],
+    "is_shell": false
+  }
+}
+```
+
 `PaneInfo` 和 `AgentInfo` 暴露可选的 `terminal_title` 和 `terminal_title_stripped` 字段。`terminal_title` 是经过安全规范化的最新 OSC 0/2 标题。`terminal_title_stripped` 会移除开头一个已识别的活动或旋转指示符字形及其后的空白。这些值归服务器所有,冷重启后不会保留,并且独立于元数据 `title` 和语义智能体状态。
 
 当用户钩子想自定义展示、又不从 Herdr 集成接管生命周期状态时,使用 `pane.report_metadata`。
@@ -650,12 +662,35 @@ workspace 的 get/list 响应会公开生成的 `tokens` 映射,空间侧边栏�
 
 工作区事件订阅包括 `workspace.created`、`workspace.updated`、`workspace.metadata_updated`、`workspace.renamed`、`workspace.moved`、`workspace.reordered`、`workspace.closed` 和 `workspace.focused`。`workspace.metadata_updated` 报告令牌变更和 TTL 到期,但不会调用插件事件钩子。其他工作区事件描述 Herdr UI/运行时的生命周期。当工作区属于 worktree 组时,`workspace.created` 包含可选的 `workspace.worktree` 来源信息。`workspace.moved` 包含被移动的 `workspace_id`、请求的 `insert_index` 和更新后的有序 `workspaces` 列表。`workspace.reordered` 包含原子移动的 `workspace_ids`、可选的 `before_workspace_id` 和服务器确认的有序 `workspaces` 列表。在移除前 Herdr 仍能识别时,`workspace.closed` 包含最终的 `workspace` 快照。
 标签页事件订阅包括 `tab.created`、`tab.closed`、`tab.focused`、`tab.renamed` 和 `tab.moved`。`tab.moved` 包含被移动的 `tab_id`、`workspace_id`、请求的 `insert_index` 和该工作区更新后的有序 `tabs` 列表。
-窗格事件订阅包括 `pane.created`、`pane.updated`、`pane.closed`、`pane.focused`、`pane.moved`、`pane.exited`、`pane.agent_detected`、`pane.output_matched`、`pane.agent_status_changed` 和 `pane.scroll_changed`。`pane.focused` 也会上报任意连接到此服务器的客户端手动选择窗格的变化，不会移动其他客户端的视图，且载荷不包含客户端身份。重复选择已选中的窗格不会再次发出事件。终端标题变化可能发出 `pane.updated`,但如果原始标题只有旋转指示符发生变化且 `terminal_title_stripped` 不变,则不会发出。`pane.scroll_changed` 只针对一个 `pane_id`,每当 Herdr 观察到滚动快照变化时,都会发出 `pane_id`、`workspace_id` 和当前 `scroll` 指标。
+窗格事件订阅包括 `pane.created`、`pane.updated`、`pane.closed`、`pane.focused`、`pane.moved`、`pane.exited`、`pane.agent_detected`、`pane.output_matched`、`pane.agent_status_changed` 和 `pane.scroll_changed`。`pane.focused` 也会上报任意连接到此服务器的客户端手动选择窗格的变化，不会移动其他客户端的视图，且载荷不包含客户端身份。重复选择已选中的窗格不会再次发出事件。终端标题变化可能发出 `pane.updated`,但如果原始标题只有旋转指示符发生变化且 `terminal_title_stripped` 不变,则不会发出。`foreground_process` 变化时也会发出 `pane.updated`。`pane.scroll_changed` 只针对一个 `pane_id`,每当 Herdr 观察到滚动快照变化时,都会发出 `pane_id`、`workspace_id` 和当前 `scroll` 指标。
 布局事件订阅包括 `layout.updated`。该事件携带一个标签页更新后的 `PaneLayoutSnapshot`。使用 `session.snapshot` 维护缓存的客户端应将该事件作为重新读取受影响布局的通知；延迟到达的载荷可能早于最新快照。
 
 Worktree 事件订阅包括 `worktree.created`、`worktree.opened` 和 `worktree.removed`。Worktree 事件描述 Git 检出的生命周期。`worktree.created` 包含打开的 `workspace` 和创建的 `worktree`。`worktree.opened` 包含目标 `workspace`、打开的 `worktree` 和 `already_open`。`worktree.removed` 包含 `workspace_id`、被移除的 `worktree` 和 `forced`。
 
 生命周期事件用 `events.subscribe`。支持一次性等待时,专门的等待辅助命令会单独在文档中说明。
+
+## 控制流
+
+控制流是客户端保持打开的一条连接,用来像终端模拟器一样驱动 Herdr。它复用普通请求、事件订阅,以及客户端自行渲染的窗格的原始终端输出。支持它的服务器会在 `ping` 的 capabilities 中公布 `terminal_control_stream`(当前为 `1`),`herdr control` 会把一条控制流桥接到 stdin 和 stdout,因此无需 PTY 的 SSH exec 通道也能承载它。
+
+在新连接上把 `control.open` 作为第一个请求来打开控制流。响应报告服务器的 `boot_id`、`connection_id`、版本、协议和 capabilities。之后连接上的每一行都是请求;响应、推送的订阅事件和终端记录按同一顺序共享该套接字。`events.subscribe` 会把订阅加到同一连接上而不是接管它,`ping` 在本地应答。阻塞型辅助方法(`events.wait`、`agent.wait`、`agent.prompt`、`pane.wait_for_output`)和 `pane.graphics.stream` 会以 `unsupported_in_control_stream` 拒绝,请另开一条连接使用它们。`control.close` 或关闭连接会释放控制流拥有的一切。
+
+```json
+{"id":"c","method":"control.open","params":{}}
+{"id":"a","method":"terminal.attach","params":{"target":"w1:p1","answer_queries":"client","history_limit_bytes":1048576}}
+{"id":"g","method":"tab.set_geometry","params":{"tab_id":"w1:t1","cols":120,"rows":40,"cell_width_px":8,"cell_height_px":16}}
+{"id":"i","method":"terminal.input","params":{"attach_id":"1-0","bytes":"bHMK"}}
+{"id":"s","method":"terminal.snapshot","params":{"attach_id":"1-0"}}
+{"id":"d","method":"terminal.detach","params":{"attach_id":"1-0"}}
+```
+
+`terminal.attach` 接受窗格 ID、终端 ID 或代理名称,并像直接附加一样让控制流成为该终端的可写拥有者;传入 `takeover: true` 可驱逐其他拥有者。响应携带 `attach_id`,它的第一条记录是 `terminal.snapshot`:活动屏幕的 ANSI(带取消软换行回滚的 `primary`,或 `alternate`)、包含恢复终端状态所需序列(模式、滚动区域、制表位、字符集、当前画笔属性,以及包括已压入的 Kitty 栈在内的键盘协议)的 `state_ansi`、仅包含当前画笔属性的 `pen_ansi`、光标,以及以字段形式给出相同事实的 `state` 对象。打印后停留在最后一列的光标会报告 `pending_wrap` 和 `pending_wrap_cell`,后者是要从该位置重新打印的带样式单元格,使客户端终端像服务器一样换行下一个字符。PTY 读取中途截断的转义序列会紧随快照之后作为第一条 `terminal.output` 记录发送,因此客户端能够完整解析。快照在窗格的输出锁下获取,因此 `seq` 更大的每条 `terminal.output` 记录都产生于其后。`history_limit_bytes` 限制主屏幕历史(默认 1 MiB,最大 8 MiB),`truncated` 报告是否发生截断。备用屏幕处于活动状态时只捕获该屏幕。
+
+`terminal.output` 以 base64 携带原始 PTY 字节,并带有每个附加独立的 `seq`。客户端落后时,服务器会丢弃输出并发送 `terminal.gap`;请求 `terminal.snapshot` 重新同步,它会发出带当前 `seq` 的新 `terminal.snapshot`。当服务器在没有 PTY 输出的情况下改变屏幕(例如 `pane.clear`)时,也会主动推送 `terminal.snapshot`。`terminal.input` 把字节原样写入 PTY,包括括号粘贴包装以及客户端模拟器产生的鼠标或焦点报告。`terminal.detached` 报告 `takeover` 或 `closed`。记录结构在捆绑的 schema 的 `schemas.control_record` 下。
+
+`answer_queries` 决定由哪个模拟器应答设备属性、XTGETTCAP 和 OSC 颜色查询。使用 `client`(默认)时,在附加拥有终端期间 Herdr 会抑制自己的应答,因此恰好只有一个模拟器应答;使用 `server` 时 Herdr 照常应答。
+
+尺寸默认跟随标签页布局:用 `tab.set_geometry` 认领一个标签页,Herdr 会按认领的区域布局该标签页。传入 `chrome: "none"` 可让 Herdr 在布局时不带自身的边框、间隙和滚动条槽,窗格矩形因此恰好铺满区域,由客户端自行绘制分隔线;默认的 `server` 保留已配置的外观。控制流打开期间,无论由哪个客户端引起的几何变更,都会在终端调整尺寸之前向流发送一条 `tab.layout` 记录。它携带该标签页的 `PaneLayoutSnapshot`,其中每个窗格的矩形是应用边框、滚动槽和缩放之后终端实际被设置到的内部区域。由于该记录与 `terminal.output` 共享同一条有序通道,客户端总是在收到按新尺寸绘制的重绘之前拿到新矩形。`session.snapshot` 中的布局使用服务器的共享视图区域和窗格的外部矩形,因此在某个标签页的第一条 `tab.layout` 到达前,请只把它们当作拓扑信息。该认领遵循与查看该标签页的 Herdr 客户端相同的规则,因此最后交互的客户端获胜。使用 `geometry: "terminal"` 的附加则改为通过 `terminal.resize` 设置单个终端的尺寸,并把标签页布局排除在外;它分离后,标签页的几何控制器会重新为该终端设置尺寸。
 
 ## 读取窗格
 

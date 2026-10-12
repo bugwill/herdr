@@ -13,13 +13,8 @@ test:
 
 # Run repository maintenance contract tests
 maintenance-test:
-    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_changelog scripts.test_config_reference_check scripts.test_docs_translation_parity scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_preview scripts.test_release scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_windows_cross scripts.test_windows_input
+    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_changelog scripts.test_config_reference_check scripts.test_docs_translation_parity scripts.test_hermes_integration_asset scripts.test_preview scripts.test_release scripts.test_unix_installer scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty
     bun test scripts/release-workflows.test.ts
-
-# Local interactive Windows Terminal input qualification (never runs in normal CI).
-[windows]
-test-windows-input *args:
-    pwsh -NoProfile -File scripts/test_windows_input.ps1 -AllowInputInjection -ClearClipboard {{args}}
 
 # Run one nextest filter, e.g. `just test-one codex_stale_working`
 test-one filter:
@@ -35,11 +30,6 @@ lint:
     cargo fmt --check
     cargo clippy --all-targets --locked -- -D warnings
 
-[script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
-[windows]
-lint:
-    & .\scripts\windows_check.ps1 -Mode lint
-
 # Run PR CI checks
 ci filter='all()': lint
     just ci-tests "{{filter}}"
@@ -51,26 +41,11 @@ ci-tests filter='all()':
     just ui-hot-path-architecture-test
     just integration-assets-test
 
-# Download the Windows SDK once (requires xwin; prompts for Microsoft's SDK license)
+# Check formatting + run unit tests + documentation contract tests
 [unix]
-setup-windows-cross *args:
-    {{python}} scripts/windows_cross.py setup {{args}}
-
-# Run Windows target lint from Unix/macOS to catch cfg(windows) compile and clippy failures before CI
-[unix]
-windows-lint:
-    {{python}} scripts/windows_cross.py lint
-
-# Check formatting + run unit tests + Windows target lint + documentation contract tests
-[unix]
-check: ci windows-lint
+check: ci
     just docs-contract-test
     @echo "docs reminder: if this changes user-facing behavior, make sure the relevant release docs are updated or called out before release."
-
-[script("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")]
-[windows]
-check:
-    & .\scripts\windows_check.ps1 -Mode check
 
 # Install repo-local git hooks
 install-hooks:
@@ -84,10 +59,6 @@ install-hooks:
 build:
     cargo build --release --locked
 
-[windows]
-build:
-    python scripts/package_windows_conpty.py build-local
-
 # Non-gating full-render scaling profile for background workspaces and active panes
 bench-render-scale:
     cargo test --release --locked --bin herdr render_scale_profile -- --ignored --nocapture --test-threads=1
@@ -95,11 +66,6 @@ bench-render-scale:
 # Profile terminal target name resolution at increasing pane counts.
 bench-terminal-targets:
     cargo test --release --locked --bin herdr terminal_target_lookup_profile -- --ignored --nocapture --test-threads=1
-
-# Profile Windows foreground inspection of isolated idle shells, without a server.
-[windows]
-bench-process-inspection:
-    cargo test --release --locked --bin herdr windows_process_inspection_profile -- --ignored --nocapture --test-threads=1
 
 # Profile BSP split collection and construction with balanced and skewed trees.
 bench-bsp-layout:

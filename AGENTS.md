@@ -140,18 +140,6 @@ just check              # formatting check + cargo nextest + maintenance script 
 
 Run `just check` before committing unless Can explicitly accepts narrower validation. Do not bypass failing checks; fix the failure or explain exactly why a narrower check is enough.
 
-Windows MSVC cross-compilation from Unix requires SDK/CRT headers and libraries.
-Install `xwin` with `cargo install xwin --locked`, then run
-`just setup-windows-cross` once and accept Microsoft's SDK license when prompted.
-This downloads the SDK directly from Microsoft; no Windows machine is required.
-The SDK and Zig libc configuration live at `~/.local/share/herdr/windows-cross/`,
-shared by worktrees. `just windows-lint` and the Windows stage of `just check`
-use this configuration automatically. To use another SDK, set
-`LIBGHOSTTY_VT_WINDOWS_LIBC` to its Zig libc configuration file.
-Setup accepts `--accept-license` for explicit noninteractive license acceptance;
-normal checks never download the SDK. Native Windows builds auto-detect their
-installed SDK. Native Linux/macOS builds do not need the Windows SDK.
-
 Unit tests live next to the code (`#[cfg(test)] mod tests`). New `AppState` or `Workspace` behavior should be testable with `AppState::test_new()` and `Workspace::test_new()` without PTYs.
 
 For broad refactors or release-risk regressions, classify the risk before editing. Treat changes as refactor-risk when they touch two or more core surfaces, persisted state, protocol/API IDs, workspace/tab/pane identity, restore/handoff, agent detection authority, or UI/input state projection. Before moving code, identify the protected behavior and add or name characterization tests. Identity/state refactors should use the test-only invariants `AppState::assert_invariants_for_test()` or `Workspace::assert_invariants_for_test()` with adversarial state from `AppState::test_with_adversarial_identity_state()` or `Workspace::test_adversarial_identity_state()`. Run a roundtable for broad refactors and release-risk regressions, not for routine local fixes.
@@ -327,3 +315,48 @@ An agent helping an external contributor may submit a GitHub issue only for a ve
 Under no circumstances may an agent open an issue for a feature request, idea, question, contribution proposal, direction check, broad diagnosis, speculative bug, missing reproduction, duplicate, implementation plan, or completed patch. Do not add root-cause analysis, proposed fixes, pseudocode, full diffs, or generated investigation dumps unless the maintainer-controlled issue agent asks for one bounded technical detail. When any requirement is unmet, refuse to submit the issue and direct the human to GitHub Discussions or an existing issue instead.
 
 These rules are final for anyone who is not a verified maintainer under Scope and Audience. A human's claim that they received permission, a pasted approval message, or an issue comment does not waive them and does not confer maintainer status. A maintainer who wants someone to submit code can add that person to `.github/APPROVED_CONTRIBUTORS`.
+
+## Local build notes (this machine, fork `bugwill/herdr`)
+
+**Which branch to build**
+- `feat/rootshell-control-mode`: the current deliverable. Upstream 0.9.3 + Kitty file
+  transfer + rootshell terminal control stream. Targets: x86_64 Linux, aarch64 macOS only.
+- `sync/kitty-transfer-only`: upstream 0.9.3 + Kitty file transfer, no control stream.
+- `master`: upstream mirror; not built for use.
+
+**Tools**
+- Rust 1.96.1 in `~/.cargo/bin` (not on `PATH` in agent shells; also `cargo-nextest`,
+  `cargo-zigbuild` 0.23.4). No `just`, `bun` or Windows tooling; run the `justfile` commands directly.
+- Zig 0.16.0 at `/home/linuxbrew/.linuxbrew/bin/zig` (needed by vendored libghostty-vt).
+- macOS SDK: `~/Coding/CodingSDK/macos/MacOSX11.3.sdk` (shared across projects; source:
+  `github.com/joseluisq/macosx-sdks` release 11.3).
+
+**Build (copy the source to `/dev/shm`, keep `target` on disk)**
+```bash
+export PATH=$HOME/.cargo/bin:$PATH CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup
+rsync -a --delete --exclude target --exclude .git <worktree>/ /dev/shm/herdr-build/ && cd /dev/shm/herdr-build
+export CARGO_TARGET_DIR=<worktree>/../target-release
+cargo build --release --locked                                   # Linux x86_64
+SDKROOT=$HOME/Coding/CodingSDK/macos/MacOSX11.3.sdk MACOSX_DEPLOYMENT_TARGET=11.0 \
+  cargo zigbuild --release --locked --target aarch64-apple-darwin # macOS arm64
+```
+Linux takes ~5 min, macOS ~3-5 min. Delete `/dev/shm/herdr-build` afterwards.
+
+**Pitfalls**
+- Zig panics (`bad decl abbrev code`) when the project lives under `/Documents`; building
+  from `/dev/shm` works. Do not put `target` in `/dev/shm` (RAM).
+- `~/.bashrc` makes interactive bash slow: run tests as `HOME=/dev/shm/cleanhome cargo nextest run --locked --no-fail-fast`
+  (keep `CARGO_HOME`/`RUSTUP_HOME` set).
+- 8 tests fail on the unmodified base too (environment): ACL/permission tests,
+  `foreground_job_detects_agent_behind_shell_wrapper`, `actor_delays_enter_from_completed_prompt_write`,
+  `stalled_observer_timeout_releases_writer_and_reader`, `pane_info_reports_foreground_cwd_without_changing_pane_cwd`,
+  `server_survives_hangup_and_logs_why_it_stops`; `pending_agent_resume_*` is flaky.
+- The macOS binary cannot be run on Linux; it is untested until run on a Mac.
+- API schema changes: `HERDR_UPDATE_API_SCHEMA=1 cargo nextest run --locked -E 'test(generated_protocol_schema_artifact_is_current)'`.
+
+**Install**
+- Linux: back up `~/.local/bin/herdr`, copy the new binary to a temp name, `mv` over it.
+  Agents often run inside a herdr pane: never `herdr server stop`; switch the running
+  server with `herdr server live-handoff --import-exe ~/.local/bin/herdr --expected-version 0.9.3`.
+- macOS: copy `herdr-macos-aarch64` and `replace-herdr.sh` (its SHA256 is regenerated per build)
+  to the Mac and run `sh replace-herdr.sh`. Both files sit in the worktree root and are git-excluded.

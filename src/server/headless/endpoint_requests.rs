@@ -154,6 +154,7 @@ impl HeadlessServer {
                     request: *request,
                     respond_to,
                     response_write_complete: None,
+                    control: None,
                 },
             )
     }

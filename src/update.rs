@@ -3055,6 +3055,9 @@ mod tests {
                 surface_interest: true,
                 health_check: true,
                 ssh_agent_registration: false,
+                terminal_control_stream: 0,
+                control_features: Vec::new(),
+                server_pid: None,
             }),
         };
         let missing_baseline = crate::api::RuntimeStatus {
@@ -3130,6 +3133,9 @@ mod tests {
                     surface_interest: true,
                     health_check: true,
                     ssh_agent_registration: false,
+                    terminal_control_stream: 0,
+                    control_features: Vec::new(),
+                    server_pid: None,
                 }),
             },
         };
@@ -3389,6 +3395,9 @@ mod tests {
                     surface_interest: true,
                     health_check: true,
                     ssh_agent_registration: false,
+                    terminal_control_stream: 0,
+                    control_features: Vec::new(),
+                    server_pid: None,
                 }),
             },
         };
