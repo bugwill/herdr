@@ -50,8 +50,8 @@ fn terminal_inner_rect_for(pane_inner: Rect, scrollbar_gutter: bool) -> Rect {
     )
 }
 
-fn zoomed_pane_borders(app: &AppState, multi_pane: bool) -> Borders {
-    if app.pane_borders.shows_borders(multi_pane) && app.pane_outer_borders {
+fn zoomed_pane_borders(chrome: TabChromeSettings, multi_pane: bool) -> Borders {
+    if chrome.borders.shows_borders(multi_pane) && chrome.outer_borders {
         Borders::ALL
     } else {
         Borders::NONE
@@ -83,46 +83,63 @@ pub(crate) fn new_pane_terminal_size(
     area: Rect,
     placement: NewPanePlacement,
 ) -> (u16, u16) {
-    let laid_out = |panes: Vec<PaneInfo>, index: usize| {
-        let infos = apply_pane_chrome(
-            panes,
-            app.pane_borders,
-            app.pane_gaps,
-            app.pane_outer_borders,
-        );
-        pane_inner_rect(infos[index].rect, infos[index].borders)
+    let laid_out = |panes: Vec<PaneInfo>, index: usize, chrome: TabChromeSettings| {
+        let infos = apply_pane_chrome(panes, chrome.borders, chrome.gaps, chrome.outer_borders);
+        (
+            pane_inner_rect(infos[index].rect, infos[index].borders),
+            chrome,
+        )
     };
     // A lone pane has no neighbors, so its chrome matches a zoomed single pane.
-    let alone = || pane_inner_rect(area, zoomed_pane_borders(app, false));
+    let alone = || {
+        let chrome = app_chrome(app);
+        (
+            pane_inner_rect(area, zoomed_pane_borders(chrome, false)),
+            chrome,
+        )
+    };
     let tab_for = |ws_idx: usize, pane: PaneId| {
         let ws = app.workspaces.get(ws_idx)?;
         ws.tabs.get(ws.find_tab_index_for_pane(pane)?)
     };
-    let pane_inner = match placement {
+    let (pane_inner, chrome) = match placement {
         NewPanePlacement::Alone => alone(),
         NewPanePlacement::Existing { ws_idx, pane } => tab_for(ws_idx, pane)
             .and_then(|tab| {
+                let chrome = tab_chrome(app, ws_idx, tab);
                 if tab.zoomed && tab.layout.focused() == pane {
                     let multi_pane = tab.layout.pane_count() > 1;
-                    return Some(pane_inner_rect(area, zoomed_pane_borders(app, multi_pane)));
+                    let borders = zoomed_pane_borders(chrome, multi_pane);
+                    return Some((pane_inner_rect(area, borders), chrome));
                 }
                 let panes = tab.layout.panes(area);
                 let index = panes.iter().position(|info| info.id == pane)?;
-                Some(laid_out(panes, index))
+                Some(laid_out(panes, index, chrome))
             })
             .unwrap_or_else(alone),
-        NewPanePlacement::ZoomedOverlay => pane_inner_rect(area, zoomed_pane_borders(app, true)),
+        NewPanePlacement::ZoomedOverlay => {
+            let chrome = app_chrome(app);
+            (
+                pane_inner_rect(area, zoomed_pane_borders(chrome, true)),
+                chrome,
+            )
+        }
         NewPanePlacement::Split {
             ws_idx,
             target,
             direction,
             ratio,
         } => tab_for(ws_idx, target)
-            .and_then(|tab| tab.layout.panes_after_split(area, target, direction, ratio))
-            .map(|(panes, new_index)| laid_out(panes, new_index))
+            .and_then(|tab| {
+                let chrome = tab_chrome(app, ws_idx, tab);
+                let (panes, new_index) = tab
+                    .layout
+                    .panes_after_split(area, target, direction, ratio)?;
+                Some(laid_out(panes, new_index, chrome))
+            })
             .unwrap_or_else(alone),
     };
-    new_terminal_size(app, pane_inner)
+    new_terminal_size(pane_inner, chrome.scrollbars)
 }
 
 /// Terminal rows and columns for every pane of `layout` laid out in `area`, in
@@ -139,13 +156,18 @@ pub(crate) fn new_layout_terminal_sizes(
         app.pane_outer_borders,
     )
     .into_iter()
-    .map(|info| new_terminal_size(app, pane_inner_rect(info.rect, info.borders)))
+    .map(|info| {
+        new_terminal_size(
+            pane_inner_rect(info.rect, info.borders),
+            app.pane_scrollbars,
+        )
+    })
     .collect()
 }
 
-fn new_terminal_size(app: &AppState, pane_inner: Rect) -> (u16, u16) {
+fn new_terminal_size(pane_inner: Rect, pane_scrollbars: bool) -> (u16, u16) {
     // A new program starts on the primary screen, which reserves the gutter.
-    let inner = terminal_inner_rect_for(pane_inner, app.pane_scrollbars);
+    let inner = terminal_inner_rect_for(pane_inner, pane_scrollbars);
     (
         inner.height.max(crate::pane::MIN_PANE_ROWS),
         inner.width.max(crate::pane::MIN_PANE_COLS),
@@ -354,12 +376,16 @@ fn tab_chrome(app: &AppState, ws_idx: usize, tab: &crate::workspace::Tab) -> Tab
             scrollbars: false,
         }
     } else {
-        TabChromeSettings {
-            borders: app.pane_borders,
-            gaps: app.pane_gaps,
-            outer_borders: app.pane_outer_borders,
-            scrollbars: app.pane_scrollbars,
-        }
+        app_chrome(app)
+    }
+}
+
+fn app_chrome(app: &AppState) -> TabChromeSettings {
+    TabChromeSettings {
+        borders: app.pane_borders,
+        gaps: app.pane_gaps,
+        outer_borders: app.pane_outer_borders,
+        scrollbars: app.pane_scrollbars,
     }
 }
 
@@ -380,12 +406,7 @@ pub(super) fn resize_tab_panes(
         if let Some((terminal_id, rt)) =
             runtime_for_tab_pane(app, terminal_runtimes, workspace_index, tab, focused_id)
         {
-            let borders = if chrome.borders.shows_borders(multi_pane) && chrome.outer_borders {
-                Borders::ALL
-            } else {
-                Borders::NONE
-            };
-            let pane_inner = pane_inner_rect(area, borders);
+            let pane_inner = pane_inner_rect(area, zoomed_pane_borders(chrome, multi_pane));
             let inner_rect = terminal_inner_rect(rt, pane_inner, chrome.scrollbars);
             if !app.direct_attach_resize_locks.contains(terminal_id) {
                 let size = app
@@ -464,11 +485,7 @@ pub(super) fn compute_pane_infos_for_tab(
 
     if tab.zoomed {
         let focused_id = tab.layout.focused();
-        let borders = if chrome.borders.shows_borders(multi_pane) && chrome.outer_borders {
-            Borders::ALL
-        } else {
-            Borders::NONE
-        };
+        let borders = zoomed_pane_borders(chrome, multi_pane);
         let pane_inner = pane_inner_rect(area, borders);
         let mut inner_rect = pane_inner;
         let mut scrollbar_rect = None;

@@ -575,16 +575,12 @@ impl TransferInputExtractor {
         output
     }
 
-    pub fn pending_mouse_escape(&self) -> bool {
+    /// Incomplete ordinary input that `flush_timeout` would release. The framer
+    /// cannot see these bytes yet, so its idle timeout has to account for them.
+    pub fn pending_input(&self) -> &[u8] {
         match &self.state {
-            InputState::Escape(raw) => raw == b"\x1b",
-            InputState::Csi(raw) => {
-                raw.starts_with(b"\x1b[<")
-                    && raw[3..]
-                        .iter()
-                        .all(|byte| byte.is_ascii_digit() || *byte == b';')
-            }
-            _ => false,
+            InputState::Escape(raw) | InputState::Csi(raw) | InputState::String(raw) => raw,
+            _ => &[],
         }
     }
 
@@ -1127,12 +1123,46 @@ mod regression_tests {
     }
 
     #[test]
+    fn idle_timeout_counts_bytes_held_by_the_transfer_extractor() {
+        // Holding bytes here must not shorten the framer's wait for split reads.
+        for input in [
+            b"\x1b".as_slice(),
+            b"\x1b[",
+            b"\x1bP",
+            b"\x1b[<35;12;",
+            b"\x1b[49:33;2:",
+            b"\x1b\x1b",
+        ] {
+            for mouse_capture in [false, true] {
+                let mut direct = crate::raw_input::RawInputByteFramer::default();
+                assert!(direct.push(input).is_empty());
+
+                let mut extractor = TransferInputExtractor::default();
+                let mut framer = crate::raw_input::RawInputByteFramer::default();
+                for item in extractor.push(input) {
+                    if let ExtractedInput::Input(bytes) = item {
+                        assert!(framer.push(&bytes).is_empty());
+                    }
+                }
+                assert_eq!(
+                    framer.idle_flush_timeout_with_upstream_ms(
+                        extractor.pending_input(),
+                        mouse_capture
+                    ),
+                    direct.idle_flush_timeout_ms(mouse_capture),
+                    "{input:?} mouse={mouse_capture}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn terminal_transfer_preserves_mouse_escape_idle_policy() {
         let mut extractor = TransferInputExtractor::default();
         extractor.push(b"\x1b");
-        assert!(extractor.pending_mouse_escape());
+        assert_eq!(extractor.pending_input(), b"\x1b");
         extractor.push(b"[<35;12;");
-        assert!(extractor.pending_mouse_escape());
+        assert_eq!(extractor.pending_input(), b"\x1b[<35;12;");
         let mut framer = crate::raw_input::RawInputByteFramer::for_host_input();
         for item in extractor.flush_timeout() {
             if let ExtractedInput::Input(bytes) = item {

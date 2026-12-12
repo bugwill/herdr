@@ -1,7 +1,7 @@
 # herdr (fork `bugwill/herdr`): local build notes
 
 ## Version to build
-- `feat/rootshell-control-mode`: build this one. Upstream 0.9.3 + Kitty file transfer + rootshell terminal control stream.
+- `feat/rootshell-control-mode`: build this one. Upstream 0.9.5 + rootshell v0.1.10 terminal control stream + Kitty file transfer. See `我的修改.md`.
 - `sync/kitty-transfer-only`: upstream 0.9.3 + Kitty file transfer only.
 - `master`: upstream mirror, not built.
 - Targets: x86_64 Linux and aarch64 macOS only.
@@ -29,4 +29,4 @@ Delete `/dev/shm/herdr-build` afterwards.
 - `~/.bashrc` slows bash and breaks `/bin/bash` tests: run tests as `HOME=/dev/shm/cleanhome cargo nextest run --locked --no-fail-fast` (keep `CARGO_HOME`/`RUSTUP_HOME` set).
 - 8 tests fail on the unmodified base because of this machine (ACL/permission tests, dash `/bin/sh`, a few timing tests); only extra failures are regressions.
 - macOS cross-build needs `SDKROOT`; the result cannot be run on Linux.
-- Never run `herdr server stop` inside a herdr pane. Switch the server with `herdr server live-handoff --import-exe ~/.local/bin/herdr --expected-version 0.9.3`.
+- Never run `herdr server stop` inside a herdr pane. Switch the server with `herdr server live-handoff --import-exe ~/.local/bin/herdr --expected-version 0.9.5`.
