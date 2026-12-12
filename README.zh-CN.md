@@ -86,6 +86,23 @@ Windows 输入和终端修复，但不启用本分叉的传输路径。本分叉
 C1/BEL/ST 帧、畸形和超大输入、paste 与鼠标保留、焦点顺序、过期会话拒绝、取消、
 背压以及 server 实时路由的测试。
 
+### RootShell control-mode：使用 SSH 连接
+
+本分支提供 [RootShell](https://github.com/kitknox/rootshell) 原生窗格和布局控制
+所需的终端 control stream。在 iOS 上，通过 SSH（包括 Trzsz SSH）连接 Herdr
+所在主机，再选择 Herdr 会话并打开 **Control mode**。Linux 和 macOS 主机均支持；
+RootShell 是否显示开关取决于连接类型。
+
+RootShell 目前会对 Mosh 连接隐藏 **Control mode**。Mosh 同步的是终端画面状态，
+而不是原始终端字节流；control-mode 则需要可靠的双向数据流来传输控制消息和
+终端输出。通过 Mosh 可以使用 Herdr 的普通终端界面；要使用 RootShell 的
+control-mode，请改用 SSH。
+
+如果看不到开关，先检查 RootShell 的连接类型。如果通过 SSH 连接时提示没有
+control stream，再检查 RootShell 找到的 Herdr 可执行文件是否包含本分支的支持：
+`herdr control --help` 应说明它是一个 "control stream" 桥接命令。仅凭版本号
+无法区分本分叉和上游构建。
+
 ## 文档
 
 所有文档都在 [herdr.dev/docs](https://herdr.dev/zh-cn/docs/)：[快速开始](https://herdr.dev/zh-cn/docs/quick-start/) · [核心概念](https://herdr.dev/zh-cn/docs/concepts/) · [受支持的智能体](https://herdr.dev/zh-cn/docs/agents/) · [键盘](https://herdr.dev/zh-cn/docs/keyboard/) · [配置](https://herdr.dev/zh-cn/docs/configuration/) · [会话状态](https://herdr.dev/zh-cn/docs/session-state/) · [连接机器](https://herdr.dev/zh-cn/docs/connecting-machines/) · [远程访问](https://herdr.dev/zh-cn/docs/persistence-remote/) · [集成](https://herdr.dev/zh-cn/docs/integrations/) · [为智能体添加 herdr 支持](https://herdr.dev/zh-cn/docs/add-herdr-support/) · [插件](https://herdr.dev/zh-cn/docs/plugins/) · [socket api](https://herdr.dev/zh-cn/docs/socket-api/)

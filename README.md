@@ -97,6 +97,27 @@ fragmentation, C1/BEL/ST framing, malformed and oversized input, paste and
 mouse preservation, focus ordering, stale-session rejection, cancellation,
 backpressure, and live server routing.
 
+### RootShell control mode: use SSH
+
+This branch provides the terminal control stream used by
+[RootShell](https://github.com/kitknox/rootshell) for native pane and layout
+control. On iOS, connect to the Herdr host using SSH (including Trzsz SSH),
+then select a Herdr session and enable **Control mode**. Both Linux and macOS
+hosts support this; the connection type determines whether RootShell shows
+the switch.
+
+RootShell currently hides **Control mode** for Mosh connections. Mosh
+synchronizes terminal screen state rather than carrying the original terminal
+byte stream, while control mode needs a reliable bidirectional stream for
+control messages and terminal output. Use Mosh for Herdr's regular terminal
+interface, or SSH for RootShell control mode.
+
+If the switch is missing, check the RootShell connection type first. If
+RootShell reports no control stream over SSH, check that the Herdr executable
+it finds includes this branch's support: `herdr control --help` should describe
+a "control stream" bridge. The version number alone does not distinguish this
+fork from an upstream build.
+
 ## docs
 
 everything lives at [herdr.dev/docs](https://herdr.dev/docs/): [quick start](https://herdr.dev/docs/quick-start/) · [concepts](https://herdr.dev/docs/concepts/) · [supported agents](https://herdr.dev/docs/agents/) · [keyboard](https://herdr.dev/docs/keyboard/) · [configuration](https://herdr.dev/docs/configuration/) · [session state](https://herdr.dev/docs/session-state/) · [connecting machines](https://herdr.dev/docs/connecting-machines/) · [remote](https://herdr.dev/docs/persistence-remote/) · [integrations](https://herdr.dev/docs/integrations/) · [add herdr support to your agent](https://herdr.dev/docs/add-herdr-support/) · [plugins](https://herdr.dev/docs/plugins/) · [socket api](https://herdr.dev/docs/socket-api/)
